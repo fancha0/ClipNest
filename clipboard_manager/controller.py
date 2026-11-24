@@ -23,6 +23,7 @@ from .services.autostart_service import AutoStartService
 from .services.update_service import UpdateService, consume_update_error, is_newer
 from .services.diagnostic_service import set_diagnostic_logging
 from .ui.main_window import MainWindow
+from .ui.item_presenter import build_preview_card
 from .ui.dialog_base import load_dialog_sizes_from_setting, dump_dialog_sizes_to_setting
 from .ui.theme import (
     AppearanceSettings,
@@ -158,6 +159,7 @@ class AppController:
         self._rich_segments_cache: dict[int, list[dict]] = {}
         self._rich_prewarm_queue: list[int] = []
         self._rich_prewarm_ids: set[int] = set()
+        self._deleted_items_stack: list[list[dict]] = []
         self._rich_prewarm_timer = QTimer()
         self._rich_prewarm_timer.setSingleShot(True)
         self._rich_prewarm_timer.setInterval(80)
@@ -188,6 +190,8 @@ class AppController:
         self._window.set_capture_enabled(self._capture_enabled)
         self._window.set_capture_toggle_hotkey_text(self._capture_toggle_hotkey_text)
         self._window.set_data_stats_provider(self._collect_data_stats)
+        self._window.set_item_drag_mime_provider(self._build_item_drag_mime)
+        self._window.set_item_preview_provider(self._build_item_preview_card)
         if not self._capture_hotkey_service.start():
             logger.warning(
                 "[Hotkey] capture toggle shortcut failed to register: %s",
@@ -312,7 +316,8 @@ class AppController:
         self._window.edit_bundle_requested.connect(self._on_edit_bundle)
         self._window.edit_note_requested.connect(self._on_edit_note)
         self._window.item_pin_change_requested.connect(self._on_item_pin_change_requested)
-        self._window.delete_item_requested.connect(self._on_delete_item)
+        self._window.delete_items_requested.connect(self._on_delete_items)
+        self._window.undo_delete_requested.connect(self._on_undo_delete_requested)
         self._window.clear_items_requested.connect(self._on_clear_items)
         self._window.move_items_requested.connect(self._on_move_items_to_tab)
         self._window.item_activated.connect(self._on_item_activated)
@@ -525,6 +530,81 @@ class AppController:
 
     def _on_capture_hotkey_pressed(self) -> None:
         self._apply_capture_enabled(not self._capture_enabled, notify=True)
+
+    def _build_item_drag_mime(self, item_ids: list[int]):
+        from PySide6.QtCore import QByteArray, QMimeData, QUrl
+        from PySide6.QtGui import QImage
+
+        mime = QMimeData()
+        texts: list[str] = []
+        urls: list[QUrl] = []
+        html_text = ""
+        image = None
+        raw_parts: list[tuple[str, bytes]] = []
+        for raw_item_id in item_ids:
+            item = self._repository.get_item(int(raw_item_id))
+            if item is None:
+                continue
+            payload = self._repository.get_item_payload_typed(int(raw_item_id)) or {}
+            content_type = str(item.content_type)
+            if content_type == "files":
+                paths = [
+                    str(path)
+                    for path in (payload.get("file_paths") or [])
+                    if str(path).strip()
+                ]
+                urls.extend(QUrl.fromLocalFile(path) for path in paths)
+                if paths:
+                    texts.append("\n".join(paths))
+            elif content_type == "image":
+                blob = payload.get("image_blob")
+                if isinstance(blob, (bytes, bytearray)):
+                    candidate = QImage()
+                    if candidate.loadFromData(bytes(blob), "PNG"):
+                        image = candidate
+            elif content_type == "html":
+                html_text = str(payload.get("html_text") or "")
+                plain = str(payload.get("plain_text") or item.text or "")
+                if plain:
+                    texts.append(plain)
+            elif content_type == "raw_snapshot":
+                for part in payload.get("raw_parts") or []:
+                    mime_type = str(
+                        part.get("mime_type") if isinstance(part, dict) else ""
+                    )
+                    blob = part.get("payload_blob") if isinstance(part, dict) else b""
+                    if mime_type and blob:
+                        raw_parts.append((mime_type, bytes(blob)))
+                    if mime_type.lower().startswith("text/plain") and blob:
+                        texts.append(bytes(blob).decode("utf-8", "replace"))
+            else:
+                text = str(
+                    payload.get("plain_text")
+                    or item.plain_text
+                    or item.text
+                    or ""
+                )
+                if text:
+                    texts.append(text)
+
+        plain_text = "\n".join(text for text in texts if text)
+        if urls:
+            mime.setUrls(urls)
+        if plain_text:
+            mime.setText(plain_text)
+        if html_text and len(item_ids) == 1 and not urls and image is None:
+            mime.setHtml(html_text)
+        if image is not None and len(item_ids) == 1 and not plain_text and not urls:
+            mime.setImageData(image)
+        for mime_type, blob in raw_parts:
+            mime.setData(mime_type, QByteArray(blob))
+        return mime if mime.formats() else None
+
+    def _build_item_preview_card(self, item_id: int):
+        item = self._repository.get_item(int(item_id))
+        if item is None:
+            return None
+        return build_preview_card(item)
 
     def _collect_data_stats(self) -> dict:
         stats = self._repository.stats()
@@ -897,13 +977,74 @@ class AppController:
             return []
         return [{"type": "text", "content": text_value}]
 
-    def _on_delete_item(self, item_id: int) -> None:
-        self._repository.delete_item(item_id)
-        self._invalidate_rich_cache(item_id)
+    def _on_delete_items(self, item_ids: list[int]) -> None:
+        snapshots: list[dict] = []
+        deleted_tab_ids: set[int] = set()
+        for raw_item_id in item_ids:
+            item_id = int(raw_item_id)
+            snapshot = self._repository.delete_item_with_snapshot(item_id)
+            if snapshot is None:
+                continue
+            snapshots.append(snapshot)
+            raw_tab_id = (snapshot.get("item") or {}).get("tab_id")
+            if raw_tab_id is not None:
+                deleted_tab_ids.add(int(raw_tab_id))
+            self._invalidate_rich_cache(item_id)
+        if not snapshots:
+            self._window.show_error("未找到要删除的条目。")
+            return
+        self._deleted_items_stack.append(snapshots)
+        if len(self._deleted_items_stack) > 20:
+            del self._deleted_items_stack[:-20]
+        # 搜索模式下的多选可能横跨多个标签页，缓存要逐页失效，
+        # 否则切回其它标签页仍会看到已删除的条目。
+        for deleted_tab_id in deleted_tab_ids:
+            self._invalidate_items_cache(deleted_tab_id)
         tab_id = self._window.current_tab_id()
         if tab_id is not None:
             self._invalidate_items_cache(tab_id)
             self._refresh_items(tab_id)
+        if len(snapshots) > 1:
+            self._window.show_info(f"已删除 {len(snapshots)} 条，按 Ctrl+Z 可撤销。")
+        else:
+            self._window.show_info("已删除，按 Ctrl+Z 可撤销。")
+
+    def _on_undo_delete_requested(self) -> None:
+        if not self._deleted_items_stack:
+            self._window.show_info("没有可撤销的删除。")
+            return
+        snapshots = self._deleted_items_stack.pop()
+        restored_items = []
+        failed = 0
+        for snapshot in snapshots:
+            try:
+                restored = self._repository.restore_deleted_item(snapshot)
+            except Exception:
+                restored = None
+            if restored is None:
+                failed += 1
+                continue
+            restored_items.append(restored)
+            self._invalidate_rich_cache(restored.id)
+        if not restored_items:
+            self._window.show_error("撤销删除失败：条目已存在或数据缺失。")
+            return
+        target_tab_id = restored_items[-1].tab_id
+        for item in restored_items:
+            self._invalidate_items_cache(item.tab_id)
+        self._window.focus_item_after_refresh(restored_items[-1].id)
+        if self._window.current_tab_id() != target_tab_id:
+            self._refresh_tabs(active_tab_id=target_tab_id)
+        else:
+            self._refresh_items(target_tab_id)
+        if failed:
+            self._window.show_warning(
+                f"已撤销 {len(restored_items)} 条删除，{failed} 条因内容重复未能恢复。"
+            )
+        elif len(restored_items) > 1:
+            self._window.show_info(f"已撤销删除（{len(restored_items)} 条）。")
+        else:
+            self._window.show_info("已撤销删除。")
 
     def _on_edit_note(self, item_id: int, note: str) -> None:
         try:

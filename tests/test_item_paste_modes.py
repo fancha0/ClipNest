@@ -41,6 +41,57 @@ class ItemPasteModeMenuTests(unittest.TestCase):
         self.assertFalse(text_action.isEnabled())
         window.deleteLater()
 
+    def test_ctrl_click_selects_without_pasting(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QListWidgetItem
+
+        from clipboard_manager.ui.main_window import (
+            ITEM_ID_ROLE,
+            ITEM_PINNED_ROLE,
+            ITEM_TAB_ID_ROLE,
+            ITEM_TEXT_ROLE,
+            ITEM_TYPE_ROLE,
+            MainWindow,
+        )
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.resize(980, 620)
+        window.show()
+        app.processEvents()
+
+        tab = QListWidgetItem("标签")
+        tab.setData(ITEM_ID_ROLE, 1)
+        window.tab_list.addItem(tab)
+        window.tab_list.setCurrentItem(tab)
+        item = QListWidgetItem("条目")
+        item.setData(ITEM_ID_ROLE, 6)
+        item.setData(ITEM_TYPE_ROLE, "html")
+        item.setData(ITEM_TEXT_ROLE, "文字")
+        item.setData(ITEM_TAB_ID_ROLE, 1)
+        item.setData(ITEM_PINNED_ROLE, False)
+        window.item_list.addItem(item)
+        app.processEvents()
+
+        events: list[tuple[str, int]] = []
+        window.item_activated.connect(lambda item_id: events.append(("default", item_id)))
+        window.item_paste_text_requested.connect(
+            lambda item_id: events.append(("text", item_id))
+        )
+        rect = window.item_list.visualItemRect(item)
+        QTest.mouseClick(
+            window.item_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ControlModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        self.assertEqual(events, [])
+        self.assertTrue(item.isSelected())
+        window.close()
+        window.deleteLater()
+
     def test_shift_click_requests_text_paste(self) -> None:
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
@@ -89,6 +140,150 @@ class ItemPasteModeMenuTests(unittest.TestCase):
         )
         app.processEvents()
         self.assertEqual(events, [("text", 5)])
+        window.close()
+        window.deleteLater()
+
+    def test_shift_click_collapses_multi_selection(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QListWidgetItem
+
+        from clipboard_manager.ui.main_window import (
+            ITEM_ID_ROLE,
+            ITEM_PINNED_ROLE,
+            ITEM_TAB_ID_ROLE,
+            ITEM_TEXT_ROLE,
+            ITEM_TYPE_ROLE,
+            MainWindow,
+        )
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.resize(980, 620)
+        window.show()
+        app.processEvents()
+
+        tab = QListWidgetItem("标签")
+        tab.setData(ITEM_ID_ROLE, 1)
+        window.tab_list.addItem(tab)
+        window.tab_list.setCurrentItem(tab)
+
+        widgets = []
+        for item_id in (1, 2, 3):
+            widget = QListWidgetItem(f"条目 {item_id}")
+            widget.setData(ITEM_ID_ROLE, item_id)
+            widget.setData(ITEM_TYPE_ROLE, "text")
+            widget.setData(ITEM_TEXT_ROLE, f"文字 {item_id}")
+            widget.setData(ITEM_TAB_ID_ROLE, 1)
+            widget.setData(ITEM_PINNED_ROLE, False)
+            window.item_list.addItem(widget)
+            widgets.append(widget)
+        app.processEvents()
+
+        window.item_list.item(0).setSelected(True)
+        window.item_list.item(1).setSelected(True)
+        app.processEvents()
+        self.assertIn("已选 2 项", window._title_bar._title_label.text())
+
+        events: list[tuple[str, int]] = []
+        window.item_paste_text_requested.connect(
+            lambda item_id: events.append(("text", item_id))
+        )
+        rect = window.item_list.visualItemRect(widgets[2])
+        QTest.mouseClick(
+            window.item_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        self.assertEqual(events, [("text", 3)])
+        self.assertEqual(
+            [int(item.data(ITEM_ID_ROLE)) for item in window.item_list.selectedItems()],
+            [3],
+        )
+        self.assertNotIn("已选", window._title_bar._title_label.text())
+        window.close()
+        window.deleteLater()
+
+    def test_plain_click_paste_collapses_multi_selection(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QListWidgetItem
+
+        from clipboard_manager.ui.main_window import (
+            ITEM_ID_ROLE,
+            ITEM_PINNED_ROLE,
+            ITEM_TAB_ID_ROLE,
+            ITEM_TEXT_ROLE,
+            ITEM_TYPE_ROLE,
+            MainWindow,
+        )
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.resize(980, 620)
+        window.show()
+        app.processEvents()
+
+        tab = QListWidgetItem("标签")
+        tab.setData(ITEM_ID_ROLE, 1)
+        window.tab_list.addItem(tab)
+        window.tab_list.setCurrentItem(tab)
+
+        widgets = []
+        for item_id in (1, 2, 3):
+            widget = QListWidgetItem(f"条目 {item_id}")
+            widget.setData(ITEM_ID_ROLE, item_id)
+            widget.setData(ITEM_TYPE_ROLE, "text")
+            widget.setData(ITEM_TEXT_ROLE, f"文字 {item_id}")
+            widget.setData(ITEM_TAB_ID_ROLE, 1)
+            widget.setData(ITEM_PINNED_ROLE, False)
+            window.item_list.addItem(widget)
+            widgets.append(widget)
+        app.processEvents()
+
+        window.item_list.item(0).setSelected(True)
+        window.item_list.item(1).setSelected(True)
+        app.processEvents()
+        self.assertIn("已选 2 项", window._title_bar._title_label.text())
+
+        events: list[tuple[str, int]] = []
+        window.item_activated.connect(lambda item_id: events.append(("default", item_id)))
+
+        # 单击未选中的条目：应当只保留这一条高亮。
+        rect = window.item_list.visualItemRect(widgets[2])
+        QTest.mouseClick(
+            window.item_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        self.assertEqual(events, [("default", 3)])
+        self.assertEqual(
+            [int(item.data(ITEM_ID_ROLE)) for item in window.item_list.selectedItems()],
+            [3],
+        )
+        self.assertNotIn("已选", window._title_bar._title_label.text())
+
+        # 单击已经在多选里的条目：也要收敛成这一条，不能只剩其他条目。
+        window.item_list.item(0).setSelected(True)
+        window.item_list.item(1).setSelected(True)
+        app.processEvents()
+        rect = window.item_list.visualItemRect(widgets[0])
+        QTest.mouseClick(
+            window.item_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        self.assertEqual(
+            [int(item.data(ITEM_ID_ROLE)) for item in window.item_list.selectedItems()],
+            [1],
+        )
+        self.assertNotIn("已选", window._title_bar._title_label.text())
         window.close()
         window.deleteLater()
 

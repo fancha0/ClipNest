@@ -700,6 +700,39 @@ class ClipRepositoryTests(unittest.TestCase):
         self.assertEqual(first.id, second.id)
         self.assertEqual(second.note, "备注A")
 
+    def test_delete_snapshot_restores_text_item(self) -> None:
+        repo = self._make_repo(self.db_path, max_items_per_tab=500)
+        tab_id = _tab_ids(repo)[0]
+        item = repo.upsert_text_item(tab_id, "undo me")
+        self.assertIsNotNone(item)
+        snapshot = repo.delete_item_with_snapshot(item.id)
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(repo.list_items(tab_id), [])
+        restored = repo.restore_deleted_item(snapshot)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.id, item.id)
+        self.assertEqual(restored.text, "undo me")
+        self.assertEqual([row.id for row in repo.list_items(tab_id)], [item.id])
+
+    def test_delete_snapshot_restores_bundle_images(self) -> None:
+        repo = self._make_repo(self.db_path, max_items_per_tab=500)
+        tab_id = _tab_ids(repo)[0]
+        item = repo.create_bundle_item(
+            tab_id,
+            "bundle",
+            [{"image_blob": b"image-data", "mime_type": "image/png", "width": 1, "height": 1}],
+        )
+        self.assertIsNotNone(item)
+        snapshot = repo.delete_item_with_snapshot(item.id)
+        self.assertIsNotNone(snapshot)
+        restored = repo.restore_deleted_item(snapshot)
+        self.assertIsNotNone(restored)
+        bundle = repo.get_bundle_item(restored.id)
+        self.assertIsNotNone(bundle)
+        _, images = bundle
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].image_blob, b"image-data")
+
     def test_raw_snapshot_upsert_and_parts(self) -> None:
         repo = self._make_repo(self.db_path, max_items_per_tab=500)
         tab_id = _tab_ids(repo)[0]

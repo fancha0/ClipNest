@@ -1699,6 +1699,86 @@ class ClipRepository:
         with self._connect() as conn:
             conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
 
+    def delete_item_with_snapshot(self, item_id: int) -> dict[str, Any] | None:
+        """Delete one item and return everything needed to restore it."""
+        with self._connect() as conn:
+            item_row = conn.execute(
+                "SELECT * FROM items WHERE id = ?", (int(item_id),)
+            ).fetchone()
+            if item_row is None:
+                return None
+            image_rows = conn.execute(
+                "SELECT * FROM item_images WHERE item_id = ? ORDER BY sort_order, id",
+                (int(item_id),),
+            ).fetchall()
+            part_rows = conn.execute(
+                "SELECT * FROM item_mime_parts WHERE item_id = ? ORDER BY sort_order, id",
+                (int(item_id),),
+            ).fetchall()
+            conn.execute("DELETE FROM items WHERE id = ?", (int(item_id),))
+            return {
+                "item": dict(item_row),
+                "images": [dict(row) for row in image_rows],
+                "parts": [dict(row) for row in part_rows],
+            }
+
+    def restore_deleted_item(self, snapshot: dict[str, Any]) -> ClipItem | None:
+        """Restore a snapshot created by delete_item_with_snapshot."""
+        item = dict(snapshot.get("item") or {})
+        item_id = int(item.get("id") or 0)
+        tab_id = int(item.get("tab_id") or 0)
+        content_hash = str(item.get("content_hash") or "")
+        with self._connect() as conn:
+            duplicate = conn.execute(
+                """
+                SELECT id FROM items
+                WHERE tab_id = ? AND content_hash = ? AND id != ?
+                """,
+                (tab_id, content_hash, item_id),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValueError("相同内容已存在，无法撤销删除。")
+            columns = list(item.keys())
+            column_sql = ", ".join(f'"{column}"' for column in columns)
+            placeholders = ", ".join("?" for _ in columns)
+            conn.execute(
+                f"INSERT INTO items ({column_sql}) VALUES ({placeholders})",
+                tuple(item[column] for column in columns),
+            )
+            for row in snapshot.get("images") or []:
+                conn.execute(
+                    """
+                    INSERT INTO item_images
+                        (item_id, sort_order, image_blob, mime_type, width, height, image_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item_id,
+                        row.get("sort_order", 0),
+                        row.get("image_blob"),
+                        row.get("mime_type"),
+                        row.get("width"),
+                        row.get("height"),
+                        row.get("image_hash"),
+                    ),
+                )
+            for row in snapshot.get("parts") or []:
+                conn.execute(
+                    """
+                    INSERT INTO item_mime_parts
+                        (item_id, sort_order, mime_type, payload_blob, payload_hash)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item_id,
+                        row.get("sort_order", 0),
+                        row.get("mime_type"),
+                        row.get("payload_blob"),
+                        row.get("payload_hash"),
+                    ),
+                )
+        return self.get_item(item_id)
+
     def clear_items(self, tab_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM items WHERE tab_id = ?", (tab_id,))

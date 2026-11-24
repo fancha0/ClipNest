@@ -20,6 +20,98 @@ class DisplayRow:
     file_icon_path: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PreviewCard:
+    """Bounded data for the custom hover preview card."""
+
+    type_label: str
+    time_text: str
+    note_text: str
+    body_text: str
+    meta_text: str
+    image_blob: bytes | None = None
+
+
+def build_preview_card(item: ClipItem) -> PreviewCard:
+    """Build a compact, theme-independent preview for the hover card."""
+    type_label = _type_label(item.content_type)
+    time_text = _format_time(item.created_at)
+    note_text = _truncate_preview(item.note or "", max_chars=72, max_lines=2)
+    image_blob: bytes | None = None
+    meta_parts: list[str] = []
+    body = ""
+
+    if item.content_type == "image":
+        image_blob = item.thumb_blob
+        width = int(item.width or 0)
+        height = int(item.height or 0)
+        if width > 0 and height > 0:
+            meta_parts.append(f"{width} × {height}")
+    elif item.content_type == "files":
+        paths = [str(path) for path in (item.file_paths or []) if str(path).strip()]
+        names = [Path(path).name or path for path in paths]
+        if names:
+            shown = names[:4]
+            body = "\n".join(f"• {name}" for name in shown)
+            if len(names) > len(shown):
+                body += f"\n… 还有 {len(names) - len(shown)} 个文件"
+        meta_parts.append(f"{len(paths)} 个文件")
+    elif item.content_type in {"special", "raw_snapshot"}:
+        formats = [str(fmt) for fmt in (item.mime_formats or []) if str(fmt).strip()]
+        if formats:
+            shown = formats[:5]
+            body = "\n".join(f"• {fmt}" for fmt in shown)
+            if len(formats) > len(shown):
+                body += f"\n… 还有 {len(formats) - len(shown)} 种格式"
+            meta_parts.append(f"{len(formats)} 种格式")
+    elif item.content_type == "bundle":
+        image_blob = item.thumb_blob
+        text_value = item.display_text or item.plain_text or item.text or ""
+        body = _truncate_preview(text_value, max_chars=220, max_lines=4)
+        count = int(item.image_count or 0)
+        if count > 0:
+            meta_parts.append(f"图片 × {count}")
+    else:
+        text_value = item.display_text or item.plain_text or item.text or ""
+        body = _truncate_preview(text_value, max_chars=260, max_lines=6)
+
+    if item.source_app:
+        meta_parts.append(f"来自 {item.source_app}")
+    return PreviewCard(
+        type_label=type_label,
+        time_text=time_text,
+        note_text=note_text,
+        body_text=body,
+        meta_text=" · ".join(part for part in meta_parts if part),
+        image_blob=image_blob,
+    )
+
+
+def _truncate_preview(text: str, *, max_chars: int, max_lines: int) -> str:
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned: list[str] = []
+    for line in raw.split("\n"):
+        line = " ".join(line.split())
+        if not line:
+            if cleaned and cleaned[-1] != "":
+                cleaned.append("")
+            continue
+        cleaned.append(line)
+    while cleaned and cleaned[0] == "":
+        cleaned.pop(0)
+    while cleaned and cleaned[-1] == "":
+        cleaned.pop()
+
+    truncated = len(cleaned) > max_lines
+    if truncated:
+        cleaned = cleaned[:max_lines]
+    result = "\n".join(cleaned)
+    if len(result) > max_chars:
+        result = result[:max_chars].rstrip()
+        truncated = True
+    return result + ("…" if truncated else "")
+
+
 def present_item(item: ClipItem) -> DisplayRow:
     note = (item.note or "").strip()
     has_note = bool(note)

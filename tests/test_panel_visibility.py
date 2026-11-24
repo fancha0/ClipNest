@@ -22,6 +22,40 @@ class PanelVisibilityTests(unittest.TestCase):
         self.assertTrue(bool(window.windowFlags() & Qt.WindowType.Tool))
         window.deleteLater()
 
+    def test_item_list_supports_multi_select_and_undo(self) -> None:
+        from PySide6.QtWidgets import QAbstractItemView
+
+        window = MainWindow()
+        self.assertEqual(
+            window.item_list.selectionMode(),
+            QAbstractItemView.SelectionMode.MultiSelection,
+        )
+        self.assertIsNotNone(window._undo_delete_shortcut)
+        self.assertIsNotNone(window._select_all_items_shortcut)
+        self.assertIsNotNone(window._delete_selected_items_shortcut)
+        self.assertIsNotNone(window._clear_selection_shortcut)
+        window.deleteLater()
+
+    def test_selection_title_and_delete_signal(self) -> None:
+        from PySide6.QtWidgets import QListWidgetItem
+
+        from clipboard_manager.ui.main_window import ITEM_ID_ROLE
+
+        window = MainWindow()
+        emitted: list[list[int]] = []
+        window.delete_items_requested.connect(emitted.append)
+        for item_id in (1, 2):
+            item = QListWidgetItem(str(item_id))
+            item.setData(ITEM_ID_ROLE, item_id)
+            window.item_list.addItem(item)
+        window.item_list.selectAll()
+        self.assertIn("已选 2 项", window._title_bar._title_label.text())
+        window._delete_selected_items()
+        self.assertEqual(emitted, [[1, 2]])
+        window.item_list.clearSelection()
+        self.assertNotIn("已选", window._title_bar._title_label.text())
+        window.deleteLater()
+
     def test_panel_is_frameless(self) -> None:
         window = MainWindow()
         self.assertTrue(bool(window.windowFlags() & Qt.WindowType.FramelessWindowHint))

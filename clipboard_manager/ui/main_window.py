@@ -81,6 +81,7 @@ from .image_mixin import ImageMimeMixin
 from .image_codec import encode_qimage_to_payload
 from .titlebar_theme import apply_titlebar_theme, set_round_corners
 from .item_presenter import present_item
+from .item_preview import ItemPreviewPopup
 from .item_delegate import ClipItemDelegate
 from .frosted_overlay import FrostedOverlay
 from .window_effects import apply_acrylic, argb_tint, disable_backdrop
@@ -141,6 +142,7 @@ class DragAutoScrollListWidget(QListWidget):
         self._auto_scroll_timer.timeout.connect(self._perform_drag_auto_scroll)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._reorder_enabled = True
+        self._external_mime_provider = None
         self._drag_source_id: Optional[int] = None
         self._drop_insert_row: Optional[int] = None
         self._last_drag_point: Optional[QPoint] = None
@@ -160,6 +162,9 @@ class DragAutoScrollListWidget(QListWidget):
             self._stop_drag_auto_scroll()
             self._clear_drop_indicator()
 
+    def set_external_mime_provider(self, provider) -> None:
+        self._external_mime_provider = provider
+
     def startDrag(self, supported_actions: Qt.DropAction) -> None:
         if not self._reorder_enabled:
             return
@@ -169,10 +174,26 @@ class DragAutoScrollListWidget(QListWidget):
         indexes = self.selectedIndexes()
         if not indexes:
             return
-        mime_data = self.model().mimeData(indexes)
+        source_item = self.item(source_row)
+        source_item_id = (
+            source_item.data(ITEM_ID_ROLE) if source_item is not None else None
+        )
+        mime_data = None
+        provider = self._external_mime_provider
+        if provider is not None:
+            # 外部拖拽只带「正在拖的那一条」。此前用 selectedItems() 会把
+            # 上次粘贴留下的高亮、或 Ctrl 多选的条目一起拼进 MIME，
+            # 拖到其它应用就会一次粘贴出好几条内容。
+            item_ids = [int(source_item_id)] if source_item_id is not None else []
+            try:
+                mime_data = provider(item_ids)
+            except Exception:
+                mime_data = None
+        if mime_data is None or not mime_data.formats():
+            mime_data = self.model().mimeData(indexes)
         if mime_data is None:
             return
-        self._drag_source_id = self.item(source_row).data(ITEM_ID_ROLE)
+        self._drag_source_id = source_item_id
         # 不使用 QListWidget.startDrag：它在 MoveAction 拖拽结束后会按
         # 自身语义删除源行。这里完全自管，仅提供 CopyAction。
         drag = QDrag(self)
@@ -384,7 +405,109 @@ class ReorderableItemListWidget(DragAutoScrollListWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._empty_hint = ""
+        self._preview_provider = None
+        self._preview_popup: Optional[ItemPreviewPopup] = None
+        self._preview_item_id: Optional[int] = None
+        self._preview_anchor_pos = QPoint()
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(420)
+        self._preview_timer.timeout.connect(self._show_scheduled_preview)
+        self.viewport().setMouseTracking(True)
+        self.verticalScrollBar().valueChanged.connect(self._on_preview_scroll)
         self.rows_manually_reordered.connect(self.items_reordered.emit)
+
+    def _on_preview_scroll(self, _value: int) -> None:
+        self._hide_preview_and_reset()
+
+    def set_preview_provider(self, provider) -> None:
+        self._preview_provider = provider
+
+    def hide_preview(self, *_args) -> None:
+        self._preview_timer.stop()
+        if self._preview_popup is not None and self._preview_popup.isVisible():
+            self._preview_popup.hide()
+
+    def _hide_preview_and_reset(self) -> None:
+        self.hide_preview()
+        self._preview_item_id = None
+
+    def _schedule_preview(self, pos: QPoint) -> None:
+        if self.state() == QAbstractItemView.State.DraggingState:
+            self._hide_preview_and_reset()
+            return
+        item = self.itemAt(pos)
+        item_id: Optional[int] = None
+        if item is not None:
+            raw_id = item.data(ITEM_ID_ROLE)
+            if raw_id is not None:
+                item_id = int(raw_id)
+        if item_id == self._preview_item_id:
+            return
+        self._preview_item_id = item_id
+        self._preview_anchor_pos = QPoint(pos)
+        self.hide_preview()
+        if item_id is not None and self._preview_provider is not None:
+            self._preview_timer.start()
+
+    def _show_scheduled_preview(self) -> None:
+        if self._preview_item_id is None or self._preview_provider is None:
+            return
+        item = self.itemAt(self._preview_anchor_pos)
+        if item is None:
+            return
+        raw_id = item.data(ITEM_ID_ROLE)
+        if raw_id is None or int(raw_id) != self._preview_item_id:
+            return
+        try:
+            card = self._preview_provider(self._preview_item_id)
+        except Exception:
+            card = None
+        if card is None:
+            return
+        if self._preview_popup is None:
+            self._preview_popup = ItemPreviewPopup(self)
+        rect = self.visualItemRect(item)
+        global_rect = QRect(self.viewport().mapToGlobal(rect.topLeft()), rect.size())
+        self._preview_popup.show_card(card, global_rect)
+
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        if self.state() != QAbstractItemView.State.DraggingState:
+            self._schedule_preview(event.position().toPoint())
+
+    def mousePressEvent(self, event) -> None:
+        self._hide_preview_and_reset()
+        super().mousePressEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return
+        item = self.itemAt(event.position().toPoint())
+        if item is None:
+            return
+        # MultiSelection 模式下普通左键按下只切换当前行，之前 Ctrl 多选或
+        # 上次粘贴留下的高亮会继续存在，看起来像要一起拖走 / 批量操作。
+        # 按下瞬间收敛成单选，和单击粘贴的语义保持一致。
+        self.clearSelection()
+        item.setSelected(True)
+        self.setCurrentItem(item)
+
+    def leaveEvent(self, event) -> None:
+        self._hide_preview_and_reset()
+        super().leaveEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        self._hide_preview_and_reset()
+        super().wheelEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._hide_preview_and_reset()
+        super().hideEvent(event)
+
+    def startDrag(self, supported_actions: Qt.DropAction) -> None:
+        self._hide_preview_and_reset()
+        super().startDrag(supported_actions)
 
     def _constrain_drop_row(self, from_row: int, drop_row: int) -> int:
         if not 0 <= from_row < self.count():
@@ -1300,10 +1423,11 @@ class MainWindow(QMainWindow):
     edit_bundle_requested = Signal(int)
     edit_note_requested = Signal(int, str)
     item_pin_change_requested = Signal(int, bool)
-    delete_item_requested = Signal(int)
+    delete_items_requested = Signal(list)
     clear_items_requested = Signal(int)
     item_activated = Signal(int)
     item_paste_text_requested = Signal(int)
+    undo_delete_requested = Signal()
     export_requested = Signal()
     import_requested = Signal()
     search_text_changed = Signal(str)
@@ -1593,7 +1717,7 @@ class MainWindow(QMainWindow):
         self.item_list = ReorderableItemListWidget()
         self.item_list.setObjectName("itemList")
         self.item_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.item_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.item_list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
         self.item_list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.item_list.setStyleSheet(
             "QListWidget:focus { outline: none; }"
@@ -1604,6 +1728,39 @@ class MainWindow(QMainWindow):
         self._item_list_enter_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), self.item_list)
         self._item_list_enter_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._item_list_enter_shortcut.activated.connect(self._on_item_list_enter_pressed)
+        self._undo_delete_shortcut = QShortcut(
+            QKeySequence.StandardKey.Undo, self.item_list
+        )
+        self._undo_delete_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._undo_delete_shortcut.activated.connect(self.undo_delete_requested.emit)
+        self._select_all_items_shortcut = QShortcut(
+            QKeySequence.StandardKey.SelectAll, self.item_list
+        )
+        self._select_all_items_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._select_all_items_shortcut.activated.connect(self.item_list.selectAll)
+        self._delete_selected_items_shortcut = QShortcut(
+            QKeySequence(Qt.Key.Key_Delete), self.item_list
+        )
+        self._delete_selected_items_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._delete_selected_items_shortcut.activated.connect(
+            self._delete_selected_items
+        )
+        self._clear_selection_shortcut = QShortcut(
+            QKeySequence(Qt.Key.Key_Escape), self.item_list
+        )
+        self._clear_selection_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._clear_selection_shortcut.activated.connect(
+            self.item_list.clearSelection
+        )
+        self.item_list.itemSelectionChanged.connect(self._update_selection_title)
         self._item_list_numenter_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Enter), self.item_list)
         self._item_list_numenter_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._item_list_numenter_shortcut.activated.connect(self._on_item_list_enter_pressed)
@@ -1676,6 +1833,15 @@ class MainWindow(QMainWindow):
 
     def set_data_stats_provider(self, provider) -> None:
         self._data_stats_provider = provider
+
+    def set_item_drag_mime_provider(self, provider) -> None:
+        self.item_list.set_external_mime_provider(provider)
+
+    def set_item_preview_provider(self, provider) -> None:
+        self.item_list.set_preview_provider(provider)
+
+    def focus_item_after_refresh(self, item_id: int) -> None:
+        self._last_selected_item_id = int(item_id)
 
     def refresh_settings_data_stats(self) -> None:
         dialog = self._active_settings_dialog
@@ -2033,6 +2199,7 @@ class MainWindow(QMainWindow):
         self._item_render_timer.stop()
         self._item_render_generation += 1
         self._item_list_search_mode = bool(search_mode)
+        self.item_list.hide_preview()
         drag_enabled = not self._item_list_search_mode
         # 先暂停重绘，清空 + 首批 50 条画完再一次性上屏，避免闪烁
         self.item_list.setUpdatesEnabled(False)
@@ -2188,7 +2355,6 @@ class MainWindow(QMainWindow):
                 | Qt.ItemFlag.ItemIsDragEnabled
                 | Qt.ItemFlag.ItemIsDropEnabled
             )
-        lw_item.setToolTip(row.tooltip_text)
         row_height = 92 if (row.icon_kind == "image" and item.thumb_blob) else 76
         lw_item.setSizeHint(QSize(0, row_height))
 
@@ -2229,6 +2395,7 @@ class MainWindow(QMainWindow):
         """
         if self._item_list_search_mode or self._pending_render_items:
             return False
+        self.item_list.hide_preview()
         if deleted_ids:
             wanted = {int(x) for x in deleted_ids}
             for row in range(self.item_list.count() - 1, -1, -1):
@@ -3424,6 +3591,23 @@ class MainWindow(QMainWindow):
             return None
         return dialog.selected_keys()
 
+    def _update_selection_title(self) -> None:
+        title_bar = getattr(self, "_title_bar", None)
+        if title_bar is None:
+            return
+        count = len(self.item_list.selectedItems())
+        title_bar.set_title(f"{APP_NAME} · 已选 {count} 项" if count > 1 else APP_NAME)
+
+    def _delete_selected_items(self) -> None:
+        item_ids = [
+            int(item.data(ITEM_ID_ROLE))
+            for item in self.item_list.selectedItems()
+            if item.data(ITEM_ID_ROLE) is not None
+        ]
+        if not item_ids:
+            return
+        self.delete_items_requested.emit(item_ids)
+
     def _on_item_current_changed(
         self,
         current: Optional[QListWidgetItem],
@@ -3458,10 +3642,25 @@ class MainWindow(QMainWindow):
         return self._activate_item(self.item_list.currentItem())
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:
-        as_text = bool(
-            QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier
-        )
+        modifiers = QApplication.keyboardModifiers()
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            return
+        as_text = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        # 普通单击也要收敛为单选：MultiSelection 模式点一下只会切换当前行，
+        # 之前 Ctrl 多选的条目会一直高亮，看起来像还要批量操作。
+        # Shift+单击只是「纯文本粘贴」快捷键，同样不应保留多选。
+        self._select_only_item(item)
         self._activate_item(item, as_text=as_text)
+
+    def _select_only_item(self, item: QListWidgetItem) -> None:
+        self.item_list.blockSignals(True)
+        try:
+            self.item_list.clearSelection()
+            item.setSelected(True)
+            self.item_list.setCurrentItem(item)
+        finally:
+            self.item_list.blockSignals(False)
+        self._update_selection_title()
 
     def _add_paste_mode_menu(
         self,
@@ -3494,7 +3693,9 @@ class MainWindow(QMainWindow):
         if item is not None:
             selected_items = self.item_list.selectedItems()
             if not selected_items or item not in selected_items:
-                self.item_list.setCurrentItem(item)
+                # 右键点到未选中的条目时，把高亮收敛到这一条，
+                # 否则菜单只作用于该条目，其它旧选中项还亮着，容易误以为会一起操作。
+                self._select_only_item(item)
                 selected_items = [item]
             item_ids: list[int] = []
             source_tab_ids: set[int] = set()
@@ -3529,7 +3730,10 @@ class MainWindow(QMainWindow):
             for tab in self._tabs_snapshot:
                 tab_action = move_menu.addAction(tab.name)
                 move_actions[tab_action] = int(tab.id)
-            delete_action = menu.addAction(menu_icon("delete", dark, danger=True), "删除条目")
+            delete_action = menu.addAction(
+                menu_icon("delete", dark, danger=True),
+                "删除选中条目" if len(item_ids) > 1 else "删除条目",
+            )
             menu.addSeparator()
             clear_action = menu.addAction(menu_icon("clear", dark, danger=True), "清空列表")
             with self._with_auto_hide_suspended():
@@ -3559,7 +3763,7 @@ class MainWindow(QMainWindow):
                     return
                 self.move_items_requested.emit(item_ids, target_tab_id)
             elif selected == delete_action:
-                self.delete_item_requested.emit(item_id)
+                self.delete_items_requested.emit(item_ids)
             elif selected == clear_action:
                 self.clear_items_requested.emit(current_tab_id)
             return
