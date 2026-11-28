@@ -23,3 +23,8 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# 本地技能与素材（不随项目分发）
+.agents/
+skills-lock.json
+液态玻璃插件/

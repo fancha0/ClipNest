@@ -215,6 +215,28 @@ class FeedbackWidgetTests(unittest.TestCase):
         toast.deleteLater()
         parent.deleteLater()
 
+    def test_show_toast_replaces_same_parent_toast(self) -> None:
+        from PySide6.QtWidgets import QWidget
+
+        from clipboard_manager.ui import feedback
+        from clipboard_manager.ui.feedback import show_toast
+
+        parent = QWidget()
+        show_toast(parent, "第一条")
+        first = next(
+            t for t in list(feedback._ACTIVE_TOASTS) if t.parentWidget() is parent
+        )
+        show_toast(parent, "第二条")
+        second = next(
+            t
+            for t in list(feedback._ACTIVE_TOASTS)
+            if t.parentWidget() is parent and t is not first
+        )
+        self.assertFalse(first.isVisible())
+        self.assertTrue(second.isVisible())
+        second.dismiss()
+        parent.deleteLater()
+
 
 
 if __name__ == "__main__":

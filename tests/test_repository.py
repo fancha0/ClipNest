@@ -42,6 +42,21 @@ class ClipRepositoryTests(unittest.TestCase):
         self.assertEqual(stats["items"], 2)
         self.assertGreaterEqual(stats["db_bytes"], 0)
 
+    def test_file_layout_reports_page_budget(self) -> None:
+        repo = self._make_repo(self.db_path, max_items_per_tab=500)
+        repo.upsert_text_item(_tab_ids(repo)[0], "layout")
+        layout = repo.file_layout()
+        self.assertGreater(layout["page_size"], 0)
+        self.assertGreater(layout["page_count"], 0)
+        self.assertGreaterEqual(layout["free_pages"], 0)
+        self.assertLessEqual(layout["free_pages"], layout["page_count"])
+        self.assertEqual(
+            layout["total_bytes"], layout["page_size"] * layout["page_count"]
+        )
+        self.assertEqual(
+            layout["total_bytes"], layout["used_bytes"] + layout["free_bytes"]
+        )
+
     def test_incremental_vacuum_reclaims_free_pages(self) -> None:
         import sqlite3
 

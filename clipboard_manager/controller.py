@@ -39,6 +39,14 @@ from .ui.theme import (
 
 logger = logging.getLogger(__name__)
 
+# 数据库“虚胖”提醒：只有文件足够大、且大部分页已变成空闲页时才打扰用户。
+VACUUM_HINT_MIN_BYTES = 400 * 1024 * 1024
+VACUUM_HINT_MIN_FREE_BYTES = 300 * 1024 * 1024
+VACUUM_HINT_FREE_RATIO = 0.4
+VACUUM_HINT_COOLDOWN_SECONDS = 14 * 24 * 60 * 60
+VACUUM_HINT_GROWTH = 1.5
+VACUUM_HINT_DELAY_MS = 8000
+
 
 class _ExportSignals(QObject):
     progress = Signal(int, int)
@@ -141,6 +149,7 @@ class AppController:
         self._capture_enabled = True
         self._vacuum_signals = _VacuumSignals()
         self._vacuum_running = False
+        self._vacuum_hint_pending = False
         self._maintenance_mode = False
         self._search_signals = _SearchSignals()
         self._search_generation = 0
@@ -192,6 +201,8 @@ class AppController:
         self._window.set_data_stats_provider(self._collect_data_stats)
         self._window.set_item_drag_mime_provider(self._build_item_drag_mime)
         self._window.set_item_preview_provider(self._build_item_preview_card)
+        # 启动稳定后再做一次低频检查，避免拖慢启动或抢走首次弹窗的焦点。
+        QTimer.singleShot(VACUUM_HINT_DELAY_MS, self._check_database_bloat)
         if not self._capture_hotkey_service.start():
             logger.warning(
                 "[Hotkey] capture toggle shortcut failed to register: %s",
@@ -629,6 +640,69 @@ class AppController:
         self._window.show_info("已清空所有条目。")
         self._window.refresh_settings_data_stats()
 
+    def _check_database_bloat(self) -> None:
+        """启动后检查数据库是否被已删除内容撑大，必要时提醒压缩一次。"""
+        if self._vacuum_running or self._maintenance_mode:
+            return
+        try:
+            layout = self._repository.file_layout()
+        except Exception:  # noqa: BLE001 - 检测失败不应影响正常使用
+            logger.debug("[Data] bloat check failed", exc_info=True)
+            return
+        total_bytes = int(layout.get("total_bytes") or 0)
+        free_bytes = int(layout.get("free_bytes") or 0)
+        if (
+            total_bytes < VACUUM_HINT_MIN_BYTES
+            or free_bytes < VACUUM_HINT_MIN_FREE_BYTES
+            or free_bytes < total_bytes * VACUUM_HINT_FREE_RATIO
+        ):
+            return
+        if not self._should_hint_vacuum(total_bytes):
+            return
+        if not self._window.isVisible():
+            # 窗口没显示时先记下，等用户下次打开再问，避免弹窗把焦点抢回来。
+            self._vacuum_hint_pending = True
+            return
+        self._remember_vacuum_hint(total_bytes)
+        self._prompt_vacuum_bloat(total_bytes, free_bytes)
+
+    def _should_hint_vacuum(self, total_bytes: int) -> bool:
+        raw = self._repository.get_setting("vacuum_reminder") or ""
+        if not raw:
+            return True
+        try:
+            data = json.loads(raw)
+            last_at = float(data.get("at") or 0)
+            last_bytes = int(data.get("bytes") or 0)
+        except (TypeError, ValueError):
+            return True
+        if time.time() - last_at >= VACUUM_HINT_COOLDOWN_SECONDS:
+            return True
+        # 文件又明显变大才再次提醒，避免每次启动都问一遍。
+        return last_bytes > 0 and total_bytes >= last_bytes * VACUUM_HINT_GROWTH
+
+    def _remember_vacuum_hint(self, total_bytes: int) -> None:
+        payload = json.dumps({"at": time.time(), "bytes": int(total_bytes)})
+        try:
+            self._repository.set_setting("vacuum_reminder", payload)
+        except Exception:  # noqa: BLE001 - 只是提示记录，失败可忽略
+            logger.debug("[Data] failed to remember vacuum hint", exc_info=True)
+
+    def _prompt_vacuum_bloat(self, total_bytes: int, free_bytes: int) -> None:
+        total_gb = total_bytes / (1024**3)
+        free_gb = free_bytes / (1024**3)
+        ok = self._window.confirm(
+            "数据库占用偏高",
+            f"数据库已占用 {total_gb:.1f} GB，其中约 {free_gb:.1f} GB 是删除条目后"
+            "留下的空闲空间。\n"
+            "现在整理一次可以立刻把这部分空间还给硬盘，大库可能需要几分钟。\n"
+            "整理期间无法复制新内容，也可以稍后在「设置 → 数据」里手动压缩。",
+            confirm_text="立即压缩",
+            destructive=False,
+        )
+        if ok:
+            self._start_vacuum()
+
     def _on_vacuum_database_requested(self) -> None:
         if self._vacuum_running:
             return
@@ -640,6 +714,11 @@ class AppController:
             destructive=False,
         )
         if not ok:
+            return
+        self._start_vacuum()
+
+    def _start_vacuum(self) -> None:
+        if self._vacuum_running:
             return
         self._vacuum_running = True
         self._maintenance_mode = True
@@ -1885,6 +1964,9 @@ class AppController:
         )
 
     def _on_window_shown(self) -> None:
+        if self._vacuum_hint_pending:
+            self._vacuum_hint_pending = False
+            QTimer.singleShot(1500, self._check_database_bloat)
         if not self._pending_items_refresh:
             return
         self._pending_items_refresh = False

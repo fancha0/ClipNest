@@ -42,6 +42,52 @@ a.binaries = [
 ]
 pyz = PYZ(a.pure)
 
+# 从 clipboard_manager/version.py 生成 exe 的版本资源，保证右键属性里的版本
+# 与安装包、自动更新清单始终一致（单一版本来源）。
+import re as _re
+
+_root = Path(SPECPATH)
+_version_source = (_root / "clipboard_manager" / "version.py").read_text(encoding="utf-8")
+_match = _re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', _version_source)
+APP_VERSION = _match.group(1) if _match else "0.0.0"
+_numbers = [int(part) for part in _re.findall(r"\d+", APP_VERSION)][:4]
+_numbers += [0] * (4 - len(_numbers))
+_filevers = tuple(_numbers)
+_version_info_path = _root / "build" / "clipnest_version_info.txt"
+_version_info_path.parent.mkdir(parents=True, exist_ok=True)
+_version_info_path.write_text(
+    f"""VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={_filevers!r},
+    prodvers={_filevers!r},
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+    ),
+  kids=[
+    StringFileInfo(
+      [
+      StringTable(
+        u'080404B0',
+        [StringStruct(u'CompanyName', u'fancha0'),
+        StringStruct(u'FileDescription', u'ClipNest'),
+        StringStruct(u'FileVersion', u'{APP_VERSION}'),
+        StringStruct(u'InternalName', u'ClipNest'),
+        StringStruct(u'LegalCopyright', u'Copyright (C) 2026 fancha0'),
+        StringStruct(u'OriginalFilename', u'ClipNest.exe'),
+        StringStruct(u'ProductName', u'ClipNest'),
+        StringStruct(u'ProductVersion', u'{APP_VERSION}')])
+      ]),
+    VarFileInfo([VarStruct(u'Translation', [2052, 1200])])
+  ]
+)
+""",
+    encoding="utf-8",
+)
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -59,6 +105,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['C:\\Users\\lll\\Desktop\\jianqieban\\assets\\clipnest.ico'],
+    version=str(_version_info_path),
 )
 coll = COLLECT(
     exe,

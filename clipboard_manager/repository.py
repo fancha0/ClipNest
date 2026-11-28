@@ -1841,6 +1841,28 @@ class ClipRepository:
         except OSError:
             return 0
 
+    def file_layout(self) -> dict[str, int]:
+        """主库文件的页布局，用于判断有多少空间被已删除内容占着。
+
+        删除条目不一定会缩小文件：SQLite 只是把页标记为空闲，文件本身仍然占着
+        硬盘。freelist_count 就是这部分空闲页的数量，比例过高时值得提醒用户压缩。
+        """
+        with self._connect() as conn:
+            page_size = int(conn.execute("PRAGMA page_size").fetchone()[0] or 0)
+            page_count = int(conn.execute("PRAGMA page_count").fetchone()[0] or 0)
+            free_pages = int(conn.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+        free_pages = max(0, min(free_pages, page_count))
+        total_bytes = page_size * page_count
+        free_bytes = page_size * free_pages
+        return {
+            "page_size": page_size,
+            "page_count": page_count,
+            "free_pages": free_pages,
+            "total_bytes": total_bytes,
+            "free_bytes": free_bytes,
+            "used_bytes": total_bytes - free_bytes,
+        }
+
     def vacuum_database(self) -> tuple[int, int]:
         """整库压缩，把"只标记删除"的空间真正还给硬盘。
 

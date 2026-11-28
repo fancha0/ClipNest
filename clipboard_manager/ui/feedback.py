@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import weakref
 from typing import Optional
 
 from PySide6.QtCore import (
@@ -328,6 +329,10 @@ class ExportProgressDialog(ResizableDialog):
         self.close()
 
 
+# 同一窗口只保留一条提示；用弱引用避免已关闭的 Toast 被长期持有。
+_ACTIVE_TOASTS: "weakref.WeakSet[Toast]" = weakref.WeakSet()
+
+
 class Toast(QWidget):
     """Lightweight non-blocking notification pinned to the parent's top-center."""
 
@@ -465,11 +470,21 @@ class Toast(QWidget):
         self.close()
         self.deleteLater()
 
+    def dismiss(self) -> None:
+        """立即收起，供新提示替换旧提示时调用。"""
+        self._dismiss_now()
+
 
 def show_toast(parent: Optional[QWidget], text: str, kind: str = "info") -> None:
     if parent is None:
         return
-    Toast(parent, text, kind).popup()
+    # 连续复制时新提示会顶掉同一窗口里的旧提示，避免叠成一摞。
+    for existing in list(_ACTIVE_TOASTS):
+        if existing.parentWidget() is parent:
+            existing.dismiss()
+    toast = Toast(parent, text, kind)
+    _ACTIVE_TOASTS.add(toast)
+    toast.popup()
 
 
 def show_message(
