@@ -141,6 +141,41 @@ class PreviewPopupTests(unittest.TestCase):
         popup.hide()
         popup.deleteLater()
 
+    def test_reveal_animation_and_meta_divider(self) -> None:
+        from PySide6.QtCore import QAbstractAnimation, QRect
+
+        from clipboard_manager.ui.item_presenter import PreviewCard
+        from clipboard_manager.ui.item_preview import ItemPreviewPopup
+
+        popup = ItemPreviewPopup()
+        self.assertEqual(popup._reveal_group.animationCount(), 2)
+
+        with_meta = PreviewCard(
+            type_label="文本",
+            time_text="刚刚",
+            note_text="",
+            body_text="正文",
+            meta_text="来自 chrome.exe",
+        )
+        popup.show_card(with_meta, QRect(100, 100, 320, 76))
+        self.assertEqual(
+            popup._reveal_group.state(),
+            QAbstractAnimation.State.Running,
+        )
+        self.assertTrue(popup._divider.isVisible())
+
+        without_meta = PreviewCard(
+            type_label="文本",
+            time_text="刚刚",
+            note_text="",
+            body_text="正文",
+            meta_text="",
+        )
+        popup.show_card(without_meta, QRect(100, 100, 320, 76))
+        self.assertFalse(popup._divider.isVisible())
+        popup.hide()
+        popup.deleteLater()
+
     def test_list_schedules_and_hides_preview(self) -> None:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication, QListWidgetItem

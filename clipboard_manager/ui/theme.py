@@ -825,6 +825,7 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         }}
         QPushButton:pressed {{
             background: {tokens.secondary_button_pressed_bg};
+            padding: 5px 12px 1px 12px;
         }}
         QPushButton#primaryButton {{
             background: {accent_bg};
@@ -839,6 +840,7 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         }}
         QPushButton#primaryButton:pressed {{
             background: {accent_pressed_bg};
+            padding: 5px 14px 1px 14px;
         }}
         QPushButton#dangerButton {{
             background: #d0534b;
@@ -853,6 +855,7 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         }}
         QPushButton#dangerButton:pressed {{
             background: #b8433c;
+            padding: 5px 14px 1px 14px;
         }}
         QPushButton#updateButton {{
             background: {accent_bg};
@@ -913,6 +916,7 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         }}
         QToolButton:pressed {{
             background: rgba(22, 119, 200, 80);
+            padding: 4px 6px 2px 6px;
         }}
         QFrame#inlineEditorFrame {{
             background: rgba(255, 255, 255, 42);

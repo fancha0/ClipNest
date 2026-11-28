@@ -190,6 +190,31 @@ class FeedbackWidgetTests(unittest.TestCase):
         self.assertEqual(argb_tint("#0000ff", 128), 0x80FF0000)
         self.assertEqual(argb_tint("bad-value", 0), 0x00FEFAF6)
 
+    def test_toast_beam_animation_paints_traveling_glow(self) -> None:
+        from PySide6.QtCore import QAbstractAnimation
+        from PySide6.QtWidgets import QWidget
+
+        from clipboard_manager.ui.feedback import Toast
+
+        parent = QWidget()
+        parent.resize(420, 200)
+        toast = Toast(parent, "已复制", kind="success")
+        toast.popup()
+        self.assertEqual(
+            toast._beam_anim.state(),
+            QAbstractAnimation.State.Running,
+        )
+        toast._beam_anim.stop()
+        toast._set_beam_phase(0.0)
+        plain = toast.grab().toImage()
+        toast._set_beam_phase(0.35)
+        beam = toast.grab().toImage()
+        self.assertNotEqual(plain, beam)
+        toast._dismiss.stop()
+        toast.close()
+        toast.deleteLater()
+        parent.deleteLater()
+
 
 
 if __name__ == "__main__":

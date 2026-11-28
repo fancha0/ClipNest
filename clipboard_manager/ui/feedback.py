@@ -2,7 +2,17 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    Property,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -321,6 +331,14 @@ class ExportProgressDialog(ResizableDialog):
 class Toast(QWidget):
     """Lightweight non-blocking notification pinned to the parent's top-center."""
 
+    _BEAM_COLORS = {
+        "success": "#3fae6a",
+        "error": "#d0534b",
+        "warning": "#d08a2a",
+        "info": "#2f7cd6",
+    }
+    _BEAM_DURATION_MS = 850
+
     def __init__(
         self,
         parent: QWidget,
@@ -338,6 +356,8 @@ class Toast(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setObjectName("toast")
         self.setProperty("toastKind", kind)
+        self._kind = str(kind or "info")
+        self._beam_phase = 0.0
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 9, 16, 9)
@@ -356,6 +376,79 @@ class Toast(QWidget):
         self._dismiss.timeout.connect(self._dismiss_now)
         self._duration_ms = int(duration_ms)
 
+        # 入场时沿边框扫过一圈柔光，参考 LeiBox 的 border-beam。
+        self._beam_anim = QPropertyAnimation(self, b"beamPhase", self)
+        self._beam_anim.setDuration(self._BEAM_DURATION_MS)
+        self._beam_anim.setStartValue(0.0)
+        self._beam_anim.setEndValue(1.0)
+        # 只扫一圈，频繁出现的提示才不会显得躁动。
+        self._beam_anim.setLoopCount(1)
+        self._beam_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._beam_anim.finished.connect(self._stop_beam)
+
+    def _get_beam_phase(self) -> float:
+        return self._beam_phase
+
+    def _set_beam_phase(self, value: float) -> None:
+        self._beam_phase = float(value)
+        self.update()
+
+    beamPhase = Property(float, _get_beam_phase, _set_beam_phase)
+
+    def _stop_beam(self) -> None:
+        self._beam_phase = 0.0
+        self.update()
+
+    def _beam_color(self) -> QColor:
+        color = QColor(self._BEAM_COLORS.get(self._kind, self._BEAM_COLORS["info"]))
+        return color if color.isValid() else QColor("#2f7cd6")
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        phase = self._beam_phase
+        if phase <= 0.001:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.9, 0.9, -0.9, -0.9)
+        if rect.width() <= 2 or rect.height() <= 2:
+            painter.end()
+            return
+        color = self._beam_color()
+        fade = 1.0
+        if phase > 0.78:
+            # 扫完前的最后一段淡出，结束时不会突然消失。
+            fade = max(0.0, (1.0 - phase) / 0.22)
+        if phase < 0.06:
+            fade *= phase / 0.06
+        outline = QPainterPath()
+        outline.addRoundedRect(rect, 10.0, 10.0)
+        pen_color = QColor(color)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # 沿边框按周长匀速移动：尾巴渐隐、亮头集中，形成彗星式扫光。
+        trail = 0.26
+        steps = max(14, int(trail * 260))
+        start = (phase - trail) % 1.0
+        for i in range(steps):
+            t0 = (start + trail * i / steps) % 1.0
+            t1 = (start + trail * (i + 1) / steps) % 1.0
+            frac = (i + 1) / steps
+            pen_color.setAlpha(int(235 * (frac**2.6) * fade))
+            pen = QPen(pen_color, 1.6 + 0.7 * frac)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            painter.drawLine(
+                outline.pointAtPercent(t0),
+                outline.pointAtPercent(t1),
+            )
+        head = outline.pointAtPercent(phase % 1.0)
+        pen_color.setAlpha(int(245 * fade))
+        head_pen = QPen(pen_color, 2.4)
+        head_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(head_pen)
+        painter.drawPoint(head)
+        painter.end()
+
     def popup(self) -> None:
         parent = self.parentWidget()
         if parent is not None:
@@ -365,6 +458,7 @@ class Toast(QWidget):
             self.move(max(top_left.x() + 8, x), y)
         self.show()
         self.raise_()
+        self._beam_anim.start()
         self._dismiss.start(self._duration_ms)
 
     def _dismiss_now(self) -> None:

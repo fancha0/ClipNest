@@ -395,6 +395,28 @@ class ToggleSwitchTests(unittest.TestCase):
         switch.setChecked(True)
         self.assertEqual(received, [True])
 
+    def test_toggle_renders_distinct_states_and_animates_knob(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from clipboard_manager.ui.settings_widgets import ToggleSwitch
+
+        QApplication.instance() or QApplication([])
+        switch = ToggleSwitch()
+        switch.show()
+        switch._anim.stop()
+        switch._position = 0.0
+        switch.update()
+        unchecked = switch.grab().toImage()
+        switch.setChecked(True)
+        switch._anim.stop()
+        switch._position = 1.0
+        switch.update()
+        checked = switch.grab().toImage()
+        self.assertNotEqual(unchecked, checked)
+        self.assertIsNotNone(switch._scale_anim)
+        switch.close()
+        switch.deleteLater()
+
 
 class SettingsSectionCardTests(unittest.TestCase):
     def test_rows_share_one_card_with_separators(self) -> None:

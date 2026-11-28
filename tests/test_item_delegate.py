@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QImage, QPainter, QPixmap, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QApplication, QStyleOptionViewItem
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 
 from clipboard_manager.ui.item_delegate import ClipItemDelegate
 from clipboard_manager.ui.theme import default_light_business_theme
@@ -56,13 +56,19 @@ def _make_model(type_label: str = "", content_type: str = "", row_count: int = 1
     return model
 
 
-def _render_row(delegate: ClipItemDelegate, model: QStandardItemModel, row: int = 0) -> QImage:
+def _render_row(
+    delegate: ClipItemDelegate,
+    model: QStandardItemModel,
+    row: int = 0,
+    state: QStyle.StateFlag = QStyle.StateFlag.State_None,
+) -> QImage:
     app = QApplication.instance() or QApplication([])
     index = model.index(row, 0)
     option = QStyleOptionViewItem()
     option.rect = QRect(0, 0, 420, 96)
     option.font = app.font()
     option.decorationSize = QSize(18, 18)
+    option.state = state
     pixmap = QPixmap(option.rect.size())
     pixmap.fill(Qt.GlobalColor.white)
     painter = QPainter(pixmap)
@@ -140,6 +146,44 @@ class RowNumberHintTests(unittest.TestCase):
                     _render_row(delegate, model, row),
                     _render_row(plain, model, row),
                 )
+
+
+class GlassSheenTests(unittest.TestCase):
+    def test_hover_changes_card_rendering(self) -> None:
+        model = _make_model(type_label="链接", content_type="url")
+        delegate = _make_delegate()
+        normal = _render_row(delegate, model)
+        hovered = _render_row(delegate, model, state=QStyle.StateFlag.State_MouseOver)
+        self.assertNotEqual(normal, hovered)
+
+    def test_card_top_is_lighter_than_bottom(self) -> None:
+        model = _make_model(type_label="链接", content_type="url")
+        delegate = _make_delegate()
+        image = _render_row(delegate, model)
+        # 卡片内左侧留白区域：顶部高光应比底部内阴影更亮。
+        x = 8
+        top = image.pixelColor(x, 8)
+        bottom = image.pixelColor(x, image.height() - 10)
+        self.assertGreater(top.lightness(), bottom.lightness())
+
+
+    def test_bundle_icon_gets_stacked_backing_cards(self) -> None:
+        from PySide6.QtGui import QColor, QIcon
+
+        delegate = _make_delegate()
+        delegate.set_show_item_type(False)
+
+        bundle_model = _make_model(content_type="bundle")
+        text_model = _make_model(content_type="text")
+        for model in (bundle_model, text_model):
+            icon_pixmap = QPixmap(18, 18)
+            icon_pixmap.fill(QColor("#4f5fd0"))
+            model.item(0).setIcon(QIcon(icon_pixmap))
+
+        self.assertNotEqual(
+            _render_row(delegate, bundle_model),
+            _render_row(delegate, text_model),
+        )
 
 
 class ColoredTypePillTests(unittest.TestCase):

@@ -2,8 +2,23 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import (
+    QEasingCurve,
+    QRectF,
+    QSize,
+    Qt,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QColorDialog,
     QDialog,
@@ -112,16 +127,28 @@ class ToggleSwitch(QWidget):
         self._checked = False
         self._position = 0.0
         self._hovered = False
+        self._knob_scale = 1.0
         self.setFixedSize(self._TRACK_W + 2, self._TRACK_H + 2)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(140)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_position)
         self._start_anim()
+        self._scale_anim = QVariantAnimation(self)
+        self._scale_anim.setDuration(170)
+        self._scale_anim.setStartValue(1.14)
+        self._scale_anim.setEndValue(1.0)
+        self._scale_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scale_anim.valueChanged.connect(self._on_knob_scale)
 
     def _on_position(self, value) -> None:
         self._position = float(value)
+        self.update()
+
+    def _on_knob_scale(self, value) -> None:
+        self._knob_scale = float(value)
         self.update()
 
     def _start_anim(self) -> None:
@@ -139,6 +166,8 @@ class ToggleSwitch(QWidget):
             return
         self._checked = checked
         self._start_anim()
+        self._scale_anim.stop()
+        self._scale_anim.start()
         self.toggled.emit(checked)
 
     def _toggle(self) -> None:
@@ -174,24 +203,63 @@ class ToggleSwitch(QWidget):
         if not accent.isValid():
             accent = QColor(self._ACCENT[index])
         if self._checked:
-            track = accent.lighter(108) if self._hovered else accent
+            track = accent.lighter(106) if self._hovered else accent
         else:
-            off = QColor(self._TRACK_OFF_HOVER[index] if self._hovered else self._TRACK_OFF[index])
-            track = off
+            track = QColor(self._TRACK_OFF_HOVER[index] if self._hovered else self._TRACK_OFF[index])
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
         track_rect = QRectF(1, 1, self._TRACK_W, self._TRACK_H)
-        painter.setBrush(track)
-        painter.drawRoundedRect(track_rect, self._TRACK_H / 2.0, self._TRACK_H / 2.0)
+        radius = self._TRACK_H / 2.0
+
+        if self.hasFocus():
+            focus = QColor(accent)
+            focus.setAlpha(150)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(focus, 1.0))
+            ring = track_rect.adjusted(-0.5, -0.5, 0.5, 0.5)
+            painter.drawRoundedRect(ring, radius + 0.5, radius + 0.5)
+            painter.setPen(Qt.PenStyle.NoPen)
+
+        # 轨道用上浅下深的竖向渐变，避免大色块显得平。
+        gradient = QLinearGradient(track_rect.topLeft(), track_rect.bottomLeft())
+        gradient.setColorAt(0.0, track.lighter(114))
+        gradient.setColorAt(1.0, track.darker(107))
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(track_rect, radius, radius)
+
+        # 轨道内侧顶部高光，强化玻璃/实体开关的厚度。
+        rim = QColor(255, 255, 255, 86 if self._checked else 124)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(rim, 1.0))
+        painter.drawRoundedRect(track_rect.adjusted(0.6, 0.6, -0.6, -0.6), radius - 0.6, radius - 0.6)
+        painter.setPen(Qt.PenStyle.NoPen)
 
         span = self._TRACK_W - self._KNOB - self._MARGIN * 2
         knob_x = self._MARGIN + self._position * span
         knob_y = (self._TRACK_H - self._KNOB) / 2.0
         knob_rect = QRectF(1 + knob_x, 1 + knob_y, self._KNOB, self._KNOB)
-        painter.setBrush(QColor("#ffffff"))
-        painter.setPen(QPen(QColor(0, 0, 0, 26 if dark else 38), 1))
+
+        if self._knob_scale != 1.0:
+            center = knob_rect.center()
+            size = self._KNOB * self._knob_scale
+            knob_rect = QRectF(
+                center.x() - size / 2.0,
+                center.y() - size / 2.0,
+                size,
+                size,
+            )
+
+        # 滑块阴影 + 球面高光
+        shadow = QColor(0, 0, 0, 46 if dark else 38)
+        painter.setBrush(shadow)
+        painter.drawEllipse(knob_rect.translated(0, 0.9))
+        knob_gradient = QLinearGradient(knob_rect.topLeft(), knob_rect.bottomLeft())
+        knob_gradient.setColorAt(0.0, QColor("#ffffff"))
+        knob_gradient.setColorAt(1.0, QColor("#f1f4f9"))
+        painter.setBrush(knob_gradient)
+        painter.setPen(QPen(QColor(0, 0, 0, 30 if dark else 40), 1))
         painter.drawEllipse(knob_rect)
         painter.end()
 

@@ -2,8 +2,18 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionViewItem
 
 from .theme import ThemeTokens, default_light_business_theme
@@ -151,6 +161,7 @@ class ClipItemDelegate(QStyledItemDelegate):
             pin_rect = self._draw_pin_glyph(painter, text_rect)
             text_rect.setRight(max(text_rect.left(), pin_rect.left() - 8))
 
+        content_type = self._row_content_type(index)
         icon_data = index.data(Qt.ItemDataRole.DecorationRole)
         if isinstance(icon_data, QIcon) and not icon_data.isNull():
             base_size = option.decorationSize if option.decorationSize.isValid() else QSize(18, 18)
@@ -174,21 +185,23 @@ class ClipItemDelegate(QStyledItemDelegate):
 
             icon_frame = QRectF(icon_rect.adjusted(-6, -5, 6, 5))
             dark = bool(getattr(self._tokens, "is_dark", False))
-            painter.setPen(
-                QPen(
-                    self._parse_token_color(
-                        self._tokens.item_border,
-                        fallback=QColor(70, 84, 106) if dark else QColor(232, 237, 244),
-                    ),
-                    1,
-                )
+            border_color = self._parse_token_color(
+                self._tokens.item_border,
+                fallback=QColor(70, 84, 106) if dark else QColor(232, 237, 244),
             )
-            painter.setBrush(
-                self._parse_token_color(
-                    self._tokens.input_bg,
-                    fallback=QColor(46, 56, 72) if dark else QColor(248, 250, 252),
-                )
+            fill_color = self._parse_token_color(
+                self._tokens.input_bg,
+                fallback=QColor(46, 56, 72) if dark else QColor(248, 250, 252),
             )
+            if content_type == "bundle":
+                # 图片合集画两层错位的底板，暗示这是一叠而不是单张。
+                for offset, alpha in ((2.8, 54), (1.4, 88)):
+                    behind = icon_frame.translated(-offset, -offset)
+                    painter.setPen(QPen(self._color_with_alpha(border_color, alpha), 1))
+                    painter.setBrush(self._color_with_alpha(fill_color, alpha))
+                    painter.drawRoundedRect(behind, 6.0, 6.0)
+            painter.setPen(QPen(border_color, 1))
+            painter.setBrush(fill_color)
             painter.drawRoundedRect(icon_frame, 6.0, 6.0)
             clip_path = QPainterPath()
             clip_path.addRoundedRect(icon_frame.adjusted(1, 1, -1, -1), 5.0, 5.0)
@@ -211,7 +224,6 @@ class ClipItemDelegate(QStyledItemDelegate):
         has_note = bool(index.data(self._has_note_role)) and bool(note_text)
         if not content_text:
             content_text = str(index.data(Qt.ItemDataRole.DisplayRole) or "").strip()
-        content_type = self._row_content_type(index)
         pill_rect = (
             self._draw_type_pill(painter, text_rect, type_label, content_type)
             if self._show_item_type and type_label
@@ -311,9 +323,66 @@ class ClipItemDelegate(QStyledItemDelegate):
             border_width = 1.2
         painter.setPen(QPen(border, border_width))
         painter.drawRoundedRect(rect, 9.0, 9.0)
+        self._draw_glass_sheen(painter, rect, selected=selected, hovered=hovered)
 
         if pinned:
             self._draw_pinned_accent_bar(painter, rect)
+
+    def _draw_glass_sheen(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        selected: bool,
+        hovered: bool,
+    ) -> None:
+        """Top-lit glass face: a soft top sheen, a bottom inner shadow and a rim.
+
+        Mirrors the backdrop-filter glass cards from the LeiBox reference without
+        blurring anything here: the window-level acrylic already blurs the desktop,
+        so the card only needs the highlights that make the surface read as glass.
+        """
+        dark = bool(getattr(self._tokens, "is_dark", False))
+        boost = 6 if hovered or selected else 0
+        path = QPainterPath()
+        path.addRoundedRect(rect, 9.0, 9.0)
+
+        painter.save()
+        painter.setClipPath(path)
+        painter.setPen(Qt.PenStyle.NoPen)
+        sheen = QLinearGradient(
+            QPointF(rect.left(), rect.top()),
+            QPointF(rect.left(), rect.top() + rect.height() * 0.55),
+        )
+        sheen.setColorAt(0.0, QColor(255, 255, 255, (34 if dark else 42) + boost))
+        sheen.setColorAt(0.45, QColor(255, 255, 255, 10 if dark else 14))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(rect, sheen)
+
+        shadow_h = min(16.0, rect.height() * 0.24)
+        bottom = QLinearGradient(
+            QPointF(rect.left(), rect.bottom() - shadow_h),
+            QPointF(rect.left(), rect.bottom()),
+        )
+        bottom.setColorAt(0.0, QColor(0, 0, 0, 0))
+        bottom.setColorAt(1.0, QColor(0, 0, 0, 40 if dark else 16))
+        painter.fillRect(
+            QRectF(rect.left(), rect.bottom() - shadow_h, rect.width(), shadow_h),
+            bottom,
+        )
+        painter.restore()
+
+        rim = QLinearGradient(
+            QPointF(rect.left(), rect.top()),
+            QPointF(rect.left(), rect.bottom()),
+        )
+        rim.setColorAt(0.0, QColor(255, 255, 255, (76 if dark else 132) + boost))
+        rim.setColorAt(0.42, QColor(255, 255, 255, 0))
+        rim.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QBrush(rim), 1.0))
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.6, 8.6)
+        painter.restore()
 
     @staticmethod
     def _blend(base: QColor, accent: QColor, ratio: float) -> QColor:
