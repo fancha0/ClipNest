@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -57,10 +58,20 @@ class FrostedOverlay(QWidget):
             clip.addRoundedRect(QRectF(self.rect()), clip_radius, clip_radius)
             painter.setClipPath(clip)
         painter.drawTiledPixmap(self.rect(), self._noise)
-        highlight = QLinearGradient(0, 0, 0, self.height())
-        highlight.setColorAt(0.0, QColor(255, 255, 255, 16))
-        highlight.setColorAt(0.18, QColor(255, 255, 255, 0))
+        # 斜向环境光：光源落在左上，面板就不会看起来是一块平涂的底色。
+        highlight = QLinearGradient(
+            QPointF(0, 0),
+            QPointF(self.width() * 0.6, self.height()),
+        )
+        highlight.setColorAt(0.0, QColor(255, 255, 255, 18))
+        highlight.setColorAt(0.2, QColor(255, 255, 255, 0))
         painter.fillRect(self.rect(), highlight)
+        # 左上角的镜面高光，模拟玻璃把周围光源反射回来。
+        bloom_radius = max(90.0, min(self.width(), self.height()) * 0.65)
+        bloom = QRadialGradient(QPointF(0, 0), bloom_radius)
+        bloom.setColorAt(0.0, QColor(255, 255, 255, 12))
+        bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(0, 0, bloom_radius, bloom_radius), bloom)
         if self._rim_radius > 0:
             self._paint_rim(painter)
         painter.end()

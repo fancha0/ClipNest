@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionViewItem
 
@@ -335,28 +336,49 @@ class ClipItemDelegate(QStyledItemDelegate):
         selected: bool,
         hovered: bool,
     ) -> None:
-        """Top-lit glass face: a soft top sheen, a bottom inner shadow and a rim.
+        """Off-axis liquid-glass face.
 
-        Mirrors the backdrop-filter glass cards from the LeiBox reference without
-        blurring anything here: the window-level acrylic already blurs the desktop,
-        so the card only needs the highlights that make the surface read as glass.
+        The light comes from the upper left: a diagonal sheen, a specular bloom
+        and a rim on top, with a faint bounce light at the bottom edge. Hover and
+        selection add a stronger bloom plus an accent tint so the surface reads as
+        reacting to the pointer, mirroring iOS 26 Liquid Glass without blurring
+        per row (the window-level acrylic already blurs the desktop behind).
         """
         dark = bool(getattr(self._tokens, "is_dark", False))
-        boost = 6 if hovered or selected else 0
+        active = hovered or selected
+        boost = 10 if active else 0
         path = QPainterPath()
         path.addRoundedRect(rect, 9.0, 9.0)
 
         painter.save()
         painter.setClipPath(path)
         painter.setPen(Qt.PenStyle.NoPen)
+
+        # Diagonal sheen: bright at the lit corner, gone before the middle.
         sheen = QLinearGradient(
-            QPointF(rect.left(), rect.top()),
-            QPointF(rect.left(), rect.top() + rect.height() * 0.55),
+            rect.topLeft(),
+            QPointF(rect.left() + rect.width() * 0.62, rect.bottom()),
         )
-        sheen.setColorAt(0.0, QColor(255, 255, 255, (34 if dark else 42) + boost))
-        sheen.setColorAt(0.45, QColor(255, 255, 255, 10 if dark else 14))
+        sheen.setColorAt(0.0, QColor(255, 255, 255, (44 if dark else 58) + boost))
+        sheen.setColorAt(0.40, QColor(255, 255, 255, 10 if dark else 16))
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(rect, sheen)
+
+        # Specular bloom only on the interactive states: it is the "wet" highlight
+        # that makes the glass feel alive, and keeping it off idle rows saves paint.
+        if active:
+            radius = max(42.0, rect.height() * 1.15)
+            bloom = QRadialGradient(
+                QPointF(
+                    rect.left() + rect.width() * 0.16,
+                    rect.top() + rect.height() * 0.10,
+                ),
+                radius,
+            )
+            bloom.setColorAt(0.0, QColor(255, 255, 255, 44 if dark else 52))
+            bloom.setColorAt(0.55, QColor(255, 255, 255, 8))
+            bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.fillRect(rect, bloom)
 
         shadow_h = min(16.0, rect.height() * 0.24)
         bottom = QLinearGradient(
@@ -371,17 +393,50 @@ class ClipItemDelegate(QStyledItemDelegate):
         )
         painter.restore()
 
+        # Selected glass carries a hint of the accent color, like a tinted lens.
+        if selected:
+            accent = self._parse_token_color(
+                self._tokens.item_selected_border,
+                fallback=QColor(45, 166, 224),
+            )
+            tint = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            tint.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 34))
+            tint.setColorAt(0.55, QColor(accent.red(), accent.green(), accent.blue(), 9))
+            tint.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            painter.save()
+            painter.setClipPath(path)
+            painter.fillRect(rect, tint)
+            painter.restore()
+
+        # Top rim: the lit edge.
         rim = QLinearGradient(
             QPointF(rect.left(), rect.top()),
             QPointF(rect.left(), rect.bottom()),
         )
-        rim.setColorAt(0.0, QColor(255, 255, 255, (76 if dark else 132) + boost))
-        rim.setColorAt(0.42, QColor(255, 255, 255, 0))
+        rim.setColorAt(0.0, QColor(255, 255, 255, (80 if dark else 140) + boost))
+        rim.setColorAt(0.45, QColor(255, 255, 255, 0))
         rim.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.save()
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QBrush(rim), 1.0))
         painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.6, 8.6)
+        painter.restore()
+
+        # Bottom bounce light: brightest at the center, fading to both sides.
+        bounce = QLinearGradient(
+            QPointF(rect.left(), 0),
+            QPointF(rect.right(), 0),
+        )
+        bounce.setColorAt(0.0, QColor(255, 255, 255, 0))
+        bounce.setColorAt(0.5, QColor(255, 255, 255, 30 if dark else 26))
+        bounce.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QBrush(bounce), 1.0))
+        painter.drawLine(
+            QPointF(rect.left() + 7.0, rect.bottom() - 0.9),
+            QPointF(rect.right() - 7.0, rect.bottom() - 0.9),
+        )
         painter.restore()
 
     @staticmethod

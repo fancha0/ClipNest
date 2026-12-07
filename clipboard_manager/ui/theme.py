@@ -531,6 +531,17 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
     accent_hover_bg = tokens.accent_hover_bg
     accent_pressed_bg = tokens.accent_pressed_bg
     accent_border = tokens.accent_border
+    # 液态玻璃按钮：顶部受光略亮，向下回到本色，形成一层薄玻璃的厚度。
+    accent_top = _rgb_to_hex(_lighten(_hex_to_rgb(accent_bg, "#2f7cd6"), 0.18))
+    accent_hover_top = _rgb_to_hex(
+        _lighten(_hex_to_rgb(accent_hover_bg, accent_bg), 0.16)
+    )
+    secondary_top = _rgb_to_hex(
+        _lighten(_hex_to_rgb(tokens.secondary_button_bg, "#ffffff"), 0.10)
+    )
+    secondary_hover_top = _rgb_to_hex(
+        _lighten(_hex_to_rgb(tokens.secondary_button_hover_bg, "#ffffff"), 0.10)
+    )
     if tokens.glass_strength == "standard":
         left_alpha = 222 if tokens.is_dark else 228
         nav_alpha = 190 if tokens.is_dark else 178
@@ -571,7 +582,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
     search_focus_bg = f"rgba(255, 255, 255, {item_alpha + 32})"
     if tokens.is_dark:
         tab_hover_bg = "rgba(255, 255, 255, 26)"
-        tab_selected_bg = "rgba(40, 183, 214, 54)"
+        tab_selected_top = "rgba(89, 212, 233, 64)"
+        tab_selected_bottom = "rgba(40, 183, 214, 34)"
         tab_selected_border = "rgba(89, 212, 233, 138)"
         nav_hover_bg = "rgba(255, 255, 255, 22)"
         row_border = "rgba(255, 255, 255, 28)"
@@ -579,7 +591,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         toolbar_pressed_bg = "rgba(40, 183, 214, 54)"
     else:
         tab_hover_bg = "rgba(15, 23, 42, 14)"
-        tab_selected_bg = "rgba(22, 119, 200, 22)"
+        tab_selected_top = "rgba(22, 119, 200, 32)"
+        tab_selected_bottom = "rgba(22, 119, 200, 12)"
         tab_selected_border = "rgba(22, 119, 200, 72)"
         nav_hover_bg = "rgba(15, 23, 42, 12)"
         row_border = "rgba(83, 126, 166, 56)"
@@ -753,7 +766,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             border: 1px solid {tokens.item_hover_border};
         }}
         QListWidget#tabList::item:selected {{
-            background: {tab_selected_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {tab_selected_top}, stop: 1 {tab_selected_bottom});
             border: 1px solid {tab_selected_border};
             color: {tokens.text_primary};
         }}
@@ -813,14 +827,20 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             border-color: {tokens.input_border};
         }}
         QPushButton {{
-            background: {tokens.secondary_button_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {secondary_top},
+                stop: 0.55 {tokens.secondary_button_bg},
+                stop: 1 {tokens.secondary_button_bg});
             border: 1px solid {tokens.secondary_button_border};
             border-radius: 7px;
             min-height: 26px;
             padding: 3px 12px;
         }}
         QPushButton:hover {{
-            background: {tokens.secondary_button_hover_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {secondary_hover_top},
+                stop: 0.6 {tokens.secondary_button_hover_bg},
+                stop: 1 {tokens.secondary_button_hover_bg});
             border-color: {tokens.secondary_button_hover_border};
         }}
         QPushButton:pressed {{
@@ -828,7 +848,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             padding: 5px 12px 1px 12px;
         }}
         QPushButton#primaryButton {{
-            background: {accent_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {accent_top}, stop: 0.52 {accent_bg}, stop: 1 {accent_bg});
             color: #ffffff;
             border: 1px solid {accent_border};
             font-weight: 600;
@@ -836,14 +857,18 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             padding: 3px 14px;
         }}
         QPushButton#primaryButton:hover {{
-            background: {accent_hover_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {accent_hover_top},
+                stop: 0.55 {accent_hover_bg},
+                stop: 1 {accent_hover_bg});
         }}
         QPushButton#primaryButton:pressed {{
             background: {accent_pressed_bg};
             padding: 5px 14px 1px 14px;
         }}
         QPushButton#dangerButton {{
-            background: #d0534b;
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 #e58a82, stop: 0.52 #d0534b, stop: 1 #d0534b);
             color: #ffffff;
             border: 1px solid #e07068;
             font-weight: 600;
@@ -851,7 +876,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             padding: 3px 14px;
         }}
         QPushButton#dangerButton:hover {{
-            background: #dd6259;
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 #ec9a93, stop: 0.55 #dd6259, stop: 1 #dd6259);
         }}
         QPushButton#dangerButton:pressed {{
             background: #b8433c;
@@ -975,7 +1001,8 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
             border: 1px solid transparent;
         }}
         QListWidget#settingsNav::item:selected {{
-            background: {tab_selected_bg};
+            background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                stop: 0 {tab_selected_top}, stop: 1 {tab_selected_bottom});
             border: 1px solid {tab_selected_border};
             border-left: 3px solid {accent_bg};
             color: {tokens.text_primary};
