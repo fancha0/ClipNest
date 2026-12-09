@@ -324,6 +324,56 @@ class PanelVisibilityTests(unittest.TestCase):
         window._force_foreground_windows.assert_called_once()
         window.deleteLater()
 
+    def test_guard_slides_when_prior_window_keeps_stealing(self) -> None:
+        """LDPlayer re-steals seconds apart; the guard must slide, not expire."""
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._force_foreground_windows = mock.MagicMock()
+        window._foreground_before_show = 0x1234
+        window._foreground_hwnd = lambda: 0x1234
+        window._foreground_guard_until = time.monotonic() - 0.5
+        window._foreground_guard_session_until = time.monotonic() + 10
+        before = window._foreground_guard_until
+        window._check_panel_foreground()
+        self.assertTrue(window._panel_visible)
+        self.assertEqual(window._foreground_guard_attempts, 1)
+        self.assertGreater(window._foreground_guard_until, before)
+        window.deleteLater()
+
+    def test_guard_gives_up_after_session_cap(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._foreground_before_show = 0x1234
+        window._foreground_hwnd = lambda: 0x1234
+        window._foreground_guard_until = time.monotonic() - 0.5
+        window._foreground_guard_session_until = time.monotonic() - 0.1
+        window._check_panel_foreground()
+        self.assertFalse(window._panel_visible)
+        window.deleteLater()
+
+    def test_guard_does_not_slide_for_other_window(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._foreground_before_show = 0x1234
+        window._foreground_hwnd = lambda: 0x9999
+        window._foreground_guard_until = time.monotonic() - 0.5
+        window._foreground_guard_session_until = time.monotonic() + 10
+        window._check_panel_foreground()
+        self.assertFalse(window._panel_visible)
+        window.deleteLater()
+
+    def test_remember_prior_foreground_skips_self(self) -> None:
+        window = self._armed_window()
+        window._foreground_hwnd = lambda: 0x1234
+        window._foreground_window_owner_is_self = lambda: True
+        self.assertEqual(window._remember_prior_foreground(), 0)
+        window._foreground_window_owner_is_self = lambda: False
+        self.assertEqual(window._remember_prior_foreground(), 0x1234)
+        window.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

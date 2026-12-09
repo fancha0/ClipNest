@@ -1415,8 +1415,13 @@ class MainWindow(QMainWindow):
     # re-asserting the panel for this long instead of auto-hiding it, so a
     # single hotkey press is enough.
     FOREGROUND_GUARD_MS = 2000
-    FOREGROUND_GUARD_RETRY_MS = 200
-    FOREGROUND_GUARD_MAX_ATTEMPTS = 4
+    FOREGROUND_GUARD_RETRY_MS = 120
+    FOREGROUND_GUARD_MAX_ATTEMPTS = 30
+    # Emulators such as LDPlayer re-steal the foreground on a timer, sometimes
+    # seconds apart. As long as the thief is the window that was in front before
+    # the hotkey, the guard slides forward instead of letting the panel blink
+    # away; the session cap keeps us from fighting forever.
+    FOREGROUND_GUARD_SESSION_MAX_MS = 12000
 
     tab_selected = Signal(int)
     tab_order_changed = Signal(list)
@@ -1485,8 +1490,10 @@ class MainWindow(QMainWindow):
         self._foreground_generation = 0
         self._panel_had_focus = False
         self._foreground_guard_until = 0.0
+        self._foreground_guard_session_until = 0.0
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
+        self._foreground_before_show = 0
         self._panel_watch_timer = QTimer(self)
         self._panel_watch_timer.setInterval(250)
         self._panel_watch_timer.timeout.connect(self._check_panel_foreground)
@@ -2638,8 +2645,11 @@ class MainWindow(QMainWindow):
         # Prevent immediate auto-hide when hotkey-triggered show races with focus events.
         self._suspend_auto_hide_for(300)
         self._panel_visible = True
-        self._foreground_guard_until = (
-            time.monotonic() + self.FOREGROUND_GUARD_MS / 1000.0
+        now = time.monotonic()
+        self._foreground_before_show = self._remember_prior_foreground()
+        self._foreground_guard_until = now + self.FOREGROUND_GUARD_MS / 1000.0
+        self._foreground_guard_session_until = (
+            now + self.FOREGROUND_GUARD_SESSION_MAX_MS / 1000.0
         )
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
@@ -2808,8 +2818,25 @@ class MainWindow(QMainWindow):
     def _hold_foreground_during_guard(self) -> bool:
         """Keep the panel instead of auto-hiding when another window stole the
         foreground right after a hotkey show. Returns True while recovering."""
-        if not self._foreground_guard_active():
+        now = time.monotonic()
+        stolen_by_prior = self._steal_source_is_prior_window()
+        if now >= self._foreground_guard_until and not stolen_by_prior:
             return False
+        if stolen_by_prior and now >= self._foreground_guard_session_until:
+            logger.info(
+                "[UI] foreground still being stolen after %sms; giving up thief=%s",
+                self.FOREGROUND_GUARD_SESSION_MAX_MS,
+                self._foreground_window_description(),
+            )
+            return False
+        if stolen_by_prior:
+            # The window under the panel keeps pulling itself forward (emulator
+            # timers). Slide the guard forward so the panel does not blink away
+            # between two steals, but never past the session cap.
+            self._foreground_guard_until = min(
+                self._foreground_guard_session_until,
+                now + self.FOREGROUND_GUARD_MS / 1000.0,
+            )
         if self._foreground_guard_retry_pending:
             return True
         if self._foreground_guard_attempts >= self.FOREGROUND_GUARD_MAX_ATTEMPTS:
@@ -2817,14 +2844,84 @@ class MainWindow(QMainWindow):
         self._foreground_guard_attempts += 1
         self._foreground_guard_retry_pending = True
         logger.info(
-            "[UI] foreground stolen after show; re-asserting panel (attempt %s/%s)",
+            "[UI] foreground stolen after show; re-asserting panel (attempt %s/%s, prior_owner=%s) thief=%s",
             self._foreground_guard_attempts,
             self.FOREGROUND_GUARD_MAX_ATTEMPTS,
+            stolen_by_prior,
+            self._foreground_window_description(),
         )
         QTimer.singleShot(
             self.FOREGROUND_GUARD_RETRY_MS, self._reassert_foreground_after_steal
         )
         return True
+
+    def _foreground_hwnd(self) -> int:
+        if sys.platform != "win32":
+            return 0
+        try:
+            import ctypes
+
+            return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            return 0
+
+    def _remember_prior_foreground(self) -> int:
+        """Record the window that was in front when the hotkey summoned the
+        panel. If it and only it steals the foreground back, the panel is being
+        pushed behind by the same app (e.g. an emulator) rather than the user
+        switching to something else."""
+        if self._foreground_window_owner_is_self() is not False:
+            return 0
+        return self._foreground_hwnd()
+
+    def _steal_source_is_prior_window(self) -> bool:
+        prior = self._foreground_before_show
+        return bool(prior) and self._foreground_hwnd() == prior
+
+    def _foreground_window_description(self) -> str:
+        """Human-readable identity of the foreground window, for the log.
+
+        Remote users only send clipnest.log, so the thief's exe/title is often
+        the only way to tell an emulator apart from a shell overlay.
+        """
+        if sys.platform != "win32":
+            return "n/a"
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if not hwnd:
+                return "none"
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            klass = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, klass, 256)
+            exe = "?"
+            handle = kernel32.OpenProcess(0x1000, False, pid.value)
+            if handle:
+                try:
+                    buf = ctypes.create_unicode_buffer(1024)
+                    size = wintypes.DWORD(len(buf))
+                    if kernel32.QueryFullProcessImageNameW(
+                        handle, 0, buf, ctypes.byref(size)
+                    ):
+                        exe = os.path.basename(buf.value) or "?"
+                finally:
+                    kernel32.CloseHandle(handle)
+            return "hwnd=0x%X pid=%s exe=%s class=%s title=%r" % (
+                hwnd,
+                pid.value,
+                exe,
+                klass.value,
+                title.value[:60],
+            )
+        except Exception as exc:  # pragma: no cover - diagnostics only
+            return "unavailable (%s)" % exc
 
     def _reassert_foreground_after_steal(self) -> None:
         self._foreground_guard_retry_pending = False
@@ -2847,8 +2944,10 @@ class MainWindow(QMainWindow):
         )
         self._panel_visible = False
         self._foreground_guard_until = 0.0
+        self._foreground_guard_session_until = 0.0
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
+        self._foreground_before_show = 0
         self._panel_had_focus = False
         self._panel_watch_timer.stop()
         self._resize_cursor_timer.stop()
