@@ -1410,6 +1410,14 @@ class MultiSelectDialog(ResizableDialog):
 
 
 class MainWindow(QMainWindow):
+    # Games and Android emulators often snatch the foreground back right after
+    # the panel is shown via hotkey (emulator boot, "always on top" mode). Keep
+    # re-asserting the panel for this long instead of auto-hiding it, so a
+    # single hotkey press is enough.
+    FOREGROUND_GUARD_MS = 2000
+    FOREGROUND_GUARD_RETRY_MS = 200
+    FOREGROUND_GUARD_MAX_ATTEMPTS = 4
+
     tab_selected = Signal(int)
     tab_order_changed = Signal(list)
     create_tab_requested = Signal(str)
@@ -1476,6 +1484,9 @@ class MainWindow(QMainWindow):
         self._panel_visible = False
         self._foreground_generation = 0
         self._panel_had_focus = False
+        self._foreground_guard_until = 0.0
+        self._foreground_guard_attempts = 0
+        self._foreground_guard_retry_pending = False
         self._panel_watch_timer = QTimer(self)
         self._panel_watch_timer.setInterval(250)
         self._panel_watch_timer.timeout.connect(self._check_panel_foreground)
@@ -2627,6 +2638,11 @@ class MainWindow(QMainWindow):
         # Prevent immediate auto-hide when hotkey-triggered show races with focus events.
         self._suspend_auto_hide_for(300)
         self._panel_visible = True
+        self._foreground_guard_until = (
+            time.monotonic() + self.FOREGROUND_GUARD_MS / 1000.0
+        )
+        self._foreground_guard_attempts = 0
+        self._foreground_guard_retry_pending = False
         self._foreground_generation += 1
         generation = self._foreground_generation
         self.show()
@@ -2682,6 +2698,16 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(260, self._notify_hotkey_foreground_limited)
 
     def _notify_hotkey_foreground_limited(self) -> None:
+        if self._foreground_guard_active():
+            # Still recovering from a foreground steal; only warn if the
+            # recovery window ends without the panel coming forward.
+            remaining_ms = int(
+                (self._foreground_guard_until - time.monotonic()) * 1000
+            ) + 50
+            QTimer.singleShot(
+                max(50, remaining_ms), self._notify_hotkey_foreground_limited
+            )
+            return
         if not self.should_hide_on_hotkey() or self.isActiveWindow():
             return
         if self._tray_icon is None or not self._tray_icon.isVisible():
@@ -2767,8 +2793,62 @@ class MainWindow(QMainWindow):
             self.windowState() & Qt.WindowState.WindowMinimized
         )
 
-    def _hide_panel(self) -> None:
+    def should_toggle_hide_on_hotkey(self) -> bool:
+        """Hide on hotkey only while the panel is actually in front.
+
+        A game or emulator can push the still-visible panel behind itself.
+        In that case the hotkey should bring the panel forward instead of
+        hiding it invisibly (which forced a second hotkey press).
+        """
+        return self.should_hide_on_hotkey() and self.isActiveWindow()
+
+    def _foreground_guard_active(self) -> bool:
+        return time.monotonic() < self._foreground_guard_until
+
+    def _hold_foreground_during_guard(self) -> bool:
+        """Keep the panel instead of auto-hiding when another window stole the
+        foreground right after a hotkey show. Returns True while recovering."""
+        if not self._foreground_guard_active():
+            return False
+        if self._foreground_guard_retry_pending:
+            return True
+        if self._foreground_guard_attempts >= self.FOREGROUND_GUARD_MAX_ATTEMPTS:
+            return False
+        self._foreground_guard_attempts += 1
+        self._foreground_guard_retry_pending = True
+        logger.info(
+            "[UI] foreground stolen after show; re-asserting panel (attempt %s/%s)",
+            self._foreground_guard_attempts,
+            self.FOREGROUND_GUARD_MAX_ATTEMPTS,
+        )
+        QTimer.singleShot(
+            self.FOREGROUND_GUARD_RETRY_MS, self._reassert_foreground_after_steal
+        )
+        return True
+
+    def _reassert_foreground_after_steal(self) -> None:
+        self._foreground_guard_retry_pending = False
+        if not self._panel_visible or not self._foreground_guard_active():
+            return
+        if self.isActiveWindow():
+            return
+        self._panel_had_focus = True
+        self.raise_()
+        self.activateWindow()
+        if sys.platform == "win32":
+            self._force_foreground_windows()
+
+    def _hide_panel(self, reason: str = "unspecified") -> None:
+        logger.info(
+            "[UI] hide_panel reason=%s active=%s guard_active=%s",
+            reason,
+            self.isActiveWindow(),
+            self._foreground_guard_active(),
+        )
         self._panel_visible = False
+        self._foreground_guard_until = 0.0
+        self._foreground_guard_attempts = 0
+        self._foreground_guard_retry_pending = False
         self._panel_had_focus = False
         self._panel_watch_timer.stop()
         self._resize_cursor_timer.stop()
@@ -2776,14 +2856,14 @@ class MainWindow(QMainWindow):
         self._foreground_generation += 1
         self.hide()
 
-    def hide_panel(self) -> None:
-        self._hide_panel()
+    def hide_panel(self, reason: str = "manual") -> None:
+        self._hide_panel(reason)
 
     def _on_titlebar_collapse(self) -> None:
-        self._hide_panel()
+        self._hide_panel("titlebar_collapse")
 
     def _on_titlebar_close(self) -> None:
-        self._hide_panel()
+        self._hide_panel("titlebar_close")
         self._show_tray_hint_once()
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -2866,14 +2946,16 @@ class MainWindow(QMainWindow):
             return
         if not self._panel_had_focus:
             return
-        self._hide_panel()
+        if self._hold_foreground_during_guard():
+            return
+        self._hide_panel("foreground_watch")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._allow_close or self._tray_icon is None or not self._tray_icon.isVisible():
             event.accept()
             return
         event.ignore()
-        self._hide_panel()
+        self._hide_panel("window_close")
         self._show_tray_hint_once()
 
     def confirm(
@@ -3180,7 +3262,9 @@ class MainWindow(QMainWindow):
             return
         if QApplication.activeModalWidget() is not None:
             return
-        self._hide_panel()
+        if self._hold_foreground_during_guard():
+            return
+        self._hide_panel("deactivate")
 
     def _exec_modal_dialog(self, dialog: QDialog) -> int:
         self._auto_hide_suspend_count += 1

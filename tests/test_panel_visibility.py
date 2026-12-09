@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -267,6 +268,60 @@ class PanelVisibilityTests(unittest.TestCase):
         window._foreground_window_owner_is_self = lambda: None
         window._check_panel_foreground()
         self.assertTrue(window._panel_visible)
+        window.deleteLater()
+
+    def test_toggle_hide_requires_panel_in_front(self) -> None:
+        window = MainWindow()
+        window.show()
+        window.isActiveWindow = lambda: False
+        self.assertTrue(window.should_hide_on_hotkey())
+        self.assertFalse(window.should_toggle_hide_on_hotkey())
+        window.isActiveWindow = lambda: True
+        self.assertTrue(window.should_toggle_hide_on_hotkey())
+        window.deleteLater()
+
+    def test_watch_reasserts_during_foreground_guard(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._force_foreground_windows = mock.MagicMock()
+        window._foreground_guard_until = time.monotonic() + 5
+        window._check_panel_foreground()
+        self.assertTrue(window._panel_visible)
+        self.assertEqual(window._foreground_guard_attempts, 1)
+        window.deleteLater()
+
+    def test_watch_gives_up_after_guard_attempts(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._force_foreground_windows = mock.MagicMock()
+        window._foreground_guard_until = time.monotonic() + 5
+        window._foreground_guard_attempts = window.FOREGROUND_GUARD_MAX_ATTEMPTS
+        window._check_panel_foreground()
+        self.assertFalse(window._panel_visible)
+        window.deleteLater()
+
+    def test_watch_hides_after_guard_expires(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._foreground_window_owner_is_self = lambda: False
+        window._foreground_guard_until = time.monotonic() - 1
+        window._check_panel_foreground()
+        self.assertFalse(window._panel_visible)
+        window.deleteLater()
+
+    def test_reassert_foreground_clears_pending_flag(self) -> None:
+        window = self._armed_window()
+        window._panel_had_focus = True
+        window._force_foreground_windows = mock.MagicMock()
+        window.isActiveWindow = lambda: False
+        window._foreground_guard_until = time.monotonic() + 5
+        window._foreground_guard_retry_pending = True
+        window._reassert_foreground_after_steal()
+        self.assertFalse(window._foreground_guard_retry_pending)
+        self.assertTrue(window._panel_had_focus)
+        window._force_foreground_windows.assert_called_once()
         window.deleteLater()
 
 

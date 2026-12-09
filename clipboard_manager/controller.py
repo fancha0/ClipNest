@@ -491,8 +491,8 @@ class AppController:
             self._window.isActiveWindow(),
             bool(self._window.windowState() & Qt.WindowState.WindowMinimized),
         )
-        if self._window.should_hide_on_hotkey():
-            self._window.hide_panel()
+        if self._window.should_toggle_hide_on_hotkey():
+            self._window.hide_panel("hotkey_toggle")
             self._pending_focus_target = None
             logger.info("[Hotkey] panel hidden by toggle logic")
             return
