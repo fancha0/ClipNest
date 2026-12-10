@@ -12,11 +12,13 @@ from typing import Any, Optional
 from PySide6.QtCore import (
     QByteArray,
     QBuffer,
+    QEasingCurve,
     QEvent,
     QFileInfo,
     QIODevice,
     QObject,
     QPoint,
+    QPropertyAnimation,
     QRect,
     QRunnable,
     QSize,
@@ -1417,6 +1419,11 @@ class MainWindow(QMainWindow):
     FOREGROUND_GUARD_MS = 600
     FOREGROUND_GUARD_RETRY_MS = 120
     FOREGROUND_GUARD_MAX_ATTEMPTS = 3
+    # The panel fades in/out instead of popping. Both are deliberately short so
+    # the auto-hide still reads as immediate, while the acrylic surface does not
+    # vanish in a single frame.
+    SHOW_FADE_MS = 130
+    HIDE_FADE_MS = 150
 
     tab_selected = Signal(int)
     tab_order_changed = Signal(list)
@@ -1487,6 +1494,8 @@ class MainWindow(QMainWindow):
         self._foreground_guard_until = 0.0
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
+        self._opacity_anim: Optional[QPropertyAnimation] = None
+        self._hide_fade_pending = False
         self._panel_watch_timer = QTimer(self)
         self._panel_watch_timer.setInterval(250)
         self._panel_watch_timer.timeout.connect(self._check_panel_foreground)
@@ -2631,9 +2640,10 @@ class MainWindow(QMainWindow):
         self.item_list.viewport().update()
     def show_for_quick_paste(self) -> None:
         splitter_count = self._main_splitter.count() if self._main_splitter is not None else -1
+        visible_before = self.isVisible()
         logger.info(
             "[UI] show_for_quick_paste enter visible_before=%s active_before=%s minimized_before=%s splitter_count=%s",
-            self.isVisible(),
+            visible_before,
             self.isActiveWindow(),
             bool(self.windowState() & Qt.WindowState.WindowMinimized),
             splitter_count,
@@ -2647,6 +2657,11 @@ class MainWindow(QMainWindow):
         self._foreground_guard_retry_pending = False
         self._foreground_generation += 1
         generation = self._foreground_generation
+        fresh_show = not visible_before
+        if fresh_show and self._can_animate_opacity():
+            # Start invisible: the window is shown while it grabs the
+            # foreground, then fades in once that blocking work is done.
+            self.setWindowOpacity(0.0)
         self.show()
         self.setWindowState(
             (self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
@@ -2660,13 +2675,20 @@ class MainWindow(QMainWindow):
             self.isActiveWindow(),
             bool(self.windowState() & Qt.WindowState.WindowMinimized),
         )
-        if sys.platform == "win32":
-            self._force_foreground_windows(generation)
-            # Retry sequence to improve reliability when foreground lock blocks first attempt.
-            QTimer.singleShot(60, lambda: self._force_foreground_windows(generation))
-            QTimer.singleShot(180, lambda: self._force_foreground_windows(generation))
-        if self.item_list.count() > 0:
-            self.item_list.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        try:
+            if sys.platform == "win32":
+                self._force_foreground_windows(generation)
+                # Retry sequence to improve reliability when foreground lock blocks first attempt.
+                QTimer.singleShot(60, lambda: self._force_foreground_windows(generation))
+                QTimer.singleShot(180, lambda: self._force_foreground_windows(generation))
+            if self.item_list.count() > 0:
+                self.item_list.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        finally:
+            # Fade in last, so the foreground calls above cannot eat most of the
+            # animation while the event loop is blocked. Running it in `finally`
+            # keeps the panel from being stuck at zero opacity if one of them
+            # raises.
+            self._fade_in_panel(fresh_show=fresh_show)
         QTimer.singleShot(260, lambda: self._ensure_hotkey_window_visible(generation))
 
     def _release_auto_hide_suspend(self) -> None:
@@ -2946,7 +2968,73 @@ class MainWindow(QMainWindow):
         self._resize_cursor_timer.stop()
         self._apply_resize_cursor(None)
         self._foreground_generation += 1
+        if self._hide_fade_pending and self.isVisible():
+            # A second hide request during the fade must not restart it.
+            return
+        if self._can_animate_opacity() and self.isVisible():
+            self._start_opacity_animation(0.0, self.HIDE_FADE_MS, hide_after=True)
+            return
         self.hide()
+
+    # ---------- panel fade ----------
+
+    def _can_animate_opacity(self) -> bool:
+        """Skip the fade where it cannot be seen: headless test runs and
+        minimized windows."""
+        if QApplication.platformName() in ("offscreen", "minimal"):
+            return False
+        return not bool(self.windowState() & Qt.WindowState.WindowMinimized)
+
+    def _opacity_animation(self) -> QPropertyAnimation:
+        if self._opacity_anim is None:
+            anim = QPropertyAnimation(self, b"windowOpacity", self)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.finished.connect(self._on_opacity_animation_finished)
+            self._opacity_anim = anim
+        return self._opacity_anim
+
+    def _start_opacity_animation(
+        self, end_value: float, duration_ms: int, *, hide_after: bool = False
+    ) -> None:
+        anim = self._opacity_animation()
+        anim.stop()
+        self._hide_fade_pending = hide_after
+        if hide_after:
+            # Ignore clicks that land on the panel during the fade: it is on its
+            # way out and must not steal a click from the window underneath.
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        anim.setDuration(max(1, int(duration_ms)))
+        anim.setStartValue(float(self.windowOpacity()))
+        anim.setEndValue(float(end_value))
+        anim.start()
+
+    def _fade_in_panel(self, *, fresh_show: bool) -> None:
+        """Fade the panel in after a show; a mid-fade-out re-show just reverses."""
+        if not self._can_animate_opacity():
+            self.setWindowOpacity(1.0)
+            return
+        self._hide_fade_pending = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        anim = self._opacity_animation()
+        anim.stop()
+        current = 0.0 if fresh_show else float(self.windowOpacity())
+        if current >= 1.0:
+            return
+        self.setWindowOpacity(current)
+        anim.setDuration(self.SHOW_FADE_MS)
+        anim.setStartValue(current)
+        anim.setEndValue(1.0)
+        anim.start()
+
+    def _on_opacity_animation_finished(self) -> None:
+        if not self._hide_fade_pending:
+            return
+        self._hide_fade_pending = False
+        self._opacity_animation().stop()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.hide()
+        # Restore for the next show; the window is hidden now so this cannot flash.
+        self.setWindowOpacity(1.0)
 
     def hide_panel(self, reason: str = "manual") -> None:
         self._hide_panel(reason)
@@ -2983,6 +3071,12 @@ class MainWindow(QMainWindow):
     def hideEvent(self, event) -> None:
         self._panel_visible = False
         self._panel_had_focus = False
+        if not self._hide_fade_pending and self._opacity_anim is not None:
+            # A hard hide (minimize, app shutdown) must not leave a fade running
+            # or keep the transparent-for-mouse flag on for the next show.
+            self._opacity_anim.stop()
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+            self.setWindowOpacity(1.0)
         self._panel_watch_timer.stop()
         self._resize_cursor_timer.stop()
         self._apply_resize_cursor(None)

@@ -351,6 +351,45 @@ class PanelVisibilityTests(unittest.TestCase):
         self.assertLessEqual(MainWindow.FOREGROUND_GUARD_MS, 800)
         self.assertLessEqual(MainWindow.FOREGROUND_GUARD_MAX_ATTEMPTS, 4)
 
+    def test_hide_fades_before_window_disappears(self) -> None:
+        """Auto-hide should fade the panel out, then hide the window."""
+        window = self._armed_window()
+        window._can_animate_opacity = lambda: True
+        window._panel_visible = True
+        window._hide_panel("deactivate")
+        self.assertFalse(window._panel_visible)
+        self.assertTrue(window.isVisible())
+        self.assertTrue(
+            window.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        window._on_opacity_animation_finished()
+        self.assertFalse(window.isVisible())
+        self.assertEqual(window.windowOpacity(), 1.0)
+        self.assertFalse(
+            window.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        window.deleteLater()
+
+    def test_show_reverses_pending_hide_fade(self) -> None:
+        window = self._armed_window()
+        window._can_animate_opacity = lambda: True
+        window._hide_panel("deactivate")
+        self.assertTrue(window._hide_fade_pending)
+        window._fade_in_panel(fresh_show=False)
+        self.assertFalse(window._hide_fade_pending)
+        self.assertFalse(
+            window.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        window.deleteLater()
+
+    def test_hide_without_animation_hides_immediately(self) -> None:
+        window = self._armed_window()
+        window._can_animate_opacity = lambda: False
+        window._hide_panel("deactivate")
+        self.assertFalse(window.isVisible())
+        self.assertEqual(window.windowOpacity(), 1.0)
+        window.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()
