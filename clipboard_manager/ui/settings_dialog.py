@@ -106,6 +106,7 @@ class SettingsPayload:
     diagnostic_logging: bool = True
     capture_enabled: bool = True
     capture_toggle_hotkey: str = "Ctrl+Shift+P"
+    always_on_top: bool = False
 
 
 
@@ -138,6 +139,7 @@ class SettingsDialog(ResizableDialog):
         diagnostic_logging: bool = True,
         capture_enabled: bool = True,
         capture_toggle_hotkey: str = "Ctrl+Shift+P",
+        always_on_top: bool = False,
         data_stats: Optional[dict] = None,
     ) -> None:
         super().__init__(parent)
@@ -157,6 +159,7 @@ class SettingsDialog(ResizableDialog):
         self._auto_check_update_initial = bool(auto_check_update)
         self._diagnostic_logging_initial = bool(diagnostic_logging)
         self._capture_enabled_initial = bool(capture_enabled)
+        self._always_on_top_initial = bool(always_on_top)
         self._capture_toggle_hotkey_initial = str(capture_toggle_hotkey or "Ctrl+Shift+P")
         self._data_stats = dict(data_stats or {})
         self._export_requested = False
@@ -303,7 +306,7 @@ class SettingsDialog(ResizableDialog):
     # ---------- pages ----------
 
     def _build_general_page(self) -> QWidget:
-        page, layout = self._new_page("通用", "快捷键、开机启动与剪贴板监听")
+        page, layout = self._new_page("通用", "快捷键、开机启动、面板行为与剪贴板监听")
 
         self.hotkey_edit = QKeySequenceEdit(page)
         self.hotkey_edit.setMaximumSequenceLength(1)
@@ -401,6 +404,22 @@ class SettingsDialog(ResizableDialog):
         self.hotkey_validation_label.setWordWrap(True)
         self.hotkey_validation_label.setVisible(False)
         layout.addWidget(self.hotkey_validation_label)
+
+        # Panel behaviour sits above the capture settings on purpose: the
+        # useful toggle must be visible without scrolling in the default size.
+        panel_section = SettingsSection("窗口行为", page)
+        self.always_on_top_chk = ToggleSwitch(page)
+        self.always_on_top_chk.setAccessibleName("面板始终置顶，失焦不隐藏")
+        self.always_on_top_chk.setChecked(bool(self._always_on_top_initial))
+        panel_section.add_row(
+            SettingRow(
+                "面板始终置顶（失焦不隐藏）",
+                self.always_on_top_chk,
+                "适合模拟器或全屏游戏：面板不会被它们抢到后面，点击其他窗口也不会自动收起，"
+                "按 Esc、全局快捷键或粘贴后关闭。",
+            )
+        )
+        layout.addWidget(panel_section)
 
         capture_section = SettingsSection("剪贴板监听", page)
         self.capture_enabled_chk = ToggleSwitch(page)
@@ -1123,4 +1142,5 @@ class SettingsDialog(ResizableDialog):
                 self.capture_toggle_hotkey_edit.keySequence()
                 .toString(QKeySequence.SequenceFormat.PortableText)
             ),
+            always_on_top=bool(self.always_on_top_chk.isChecked()),
         )

@@ -1410,18 +1410,13 @@ class MultiSelectDialog(ResizableDialog):
 
 
 class MainWindow(QMainWindow):
-    # Games and Android emulators often snatch the foreground back right after
-    # the panel is shown via hotkey (emulator boot, "always on top" mode). Keep
-    # re-asserting the panel for this long instead of auto-hiding it, so a
-    # single hotkey press is enough.
-    FOREGROUND_GUARD_MS = 2000
+    # A game or emulator can grab the foreground the instant the hotkey shows
+    # the panel. Hold it for a very short grace window instead of auto-hiding,
+    # then always yield: clicking any other window must dismiss the panel
+    # immediately, which is what users expect from an overlay.
+    FOREGROUND_GUARD_MS = 600
     FOREGROUND_GUARD_RETRY_MS = 120
-    FOREGROUND_GUARD_MAX_ATTEMPTS = 30
-    # Emulators such as LDPlayer re-steal the foreground on a timer, sometimes
-    # seconds apart. As long as the thief is the window that was in front before
-    # the hotkey, the guard slides forward instead of letting the panel blink
-    # away; the session cap keeps us from fighting forever.
-    FOREGROUND_GUARD_SESSION_MAX_MS = 12000
+    FOREGROUND_GUARD_MAX_ATTEMPTS = 3
 
     tab_selected = Signal(int)
     tab_order_changed = Signal(list)
@@ -1490,10 +1485,8 @@ class MainWindow(QMainWindow):
         self._foreground_generation = 0
         self._panel_had_focus = False
         self._foreground_guard_until = 0.0
-        self._foreground_guard_session_until = 0.0
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
-        self._foreground_before_show = 0
         self._panel_watch_timer = QTimer(self)
         self._panel_watch_timer.setInterval(250)
         self._panel_watch_timer.timeout.connect(self._check_panel_foreground)
@@ -1515,6 +1508,8 @@ class MainWindow(QMainWindow):
         self._capture_tab_max: int = MAX_ITEMS_PER_TAB
         self._autostart_enabled = False
         self._capture_enabled = True
+        self._always_on_top = False
+        self._topmost_applied = False
         self._capture_hotkey_hint = "Ctrl+Shift+P"
         self._capture_toggle_action: Optional[QAction] = None
         self._tray_theme_actions: dict[str, QAction] = {}
@@ -1949,6 +1944,7 @@ class MainWindow(QMainWindow):
             diagnostic_logging=self._diagnostic_logging,
             capture_enabled=self._capture_enabled,
             capture_toggle_hotkey=self._capture_hotkey_text(),
+            always_on_top=self._always_on_top,
             data_stats=(
                 self._data_stats_provider() if self._data_stats_provider else None
             ),
@@ -2646,11 +2642,7 @@ class MainWindow(QMainWindow):
         self._suspend_auto_hide_for(300)
         self._panel_visible = True
         now = time.monotonic()
-        self._foreground_before_show = self._remember_prior_foreground()
         self._foreground_guard_until = now + self.FOREGROUND_GUARD_MS / 1000.0
-        self._foreground_guard_session_until = (
-            now + self.FOREGROUND_GUARD_SESSION_MAX_MS / 1000.0
-        )
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
         self._foreground_generation += 1
@@ -2809,34 +2801,24 @@ class MainWindow(QMainWindow):
         A game or emulator can push the still-visible panel behind itself.
         In that case the hotkey should bring the panel forward instead of
         hiding it invisibly (which forced a second hotkey press).
+        Pinned mode always closes on the hotkey: the panel is deliberately
+        kept above other windows, so the press clearly means "close".
         """
-        return self.should_hide_on_hotkey() and self.isActiveWindow()
+        if not self.should_hide_on_hotkey():
+            return False
+        if self._always_on_top:
+            return True
+        return self.isActiveWindow()
 
     def _foreground_guard_active(self) -> bool:
         return time.monotonic() < self._foreground_guard_until
 
     def _hold_foreground_during_guard(self) -> bool:
-        """Keep the panel instead of auto-hiding when another window stole the
-        foreground right after a hotkey show. Returns True while recovering."""
-        now = time.monotonic()
-        stolen_by_prior = self._steal_source_is_prior_window()
-        if now >= self._foreground_guard_until and not stolen_by_prior:
+        """Hold the panel only inside the short window right after a hotkey
+        show, when another window grabbed the foreground. Returns True while
+        recovering."""
+        if not self._foreground_guard_active():
             return False
-        if stolen_by_prior and now >= self._foreground_guard_session_until:
-            logger.info(
-                "[UI] foreground still being stolen after %sms; giving up thief=%s",
-                self.FOREGROUND_GUARD_SESSION_MAX_MS,
-                self._foreground_window_description(),
-            )
-            return False
-        if stolen_by_prior:
-            # The window under the panel keeps pulling itself forward (emulator
-            # timers). Slide the guard forward so the panel does not blink away
-            # between two steals, but never past the session cap.
-            self._foreground_guard_until = min(
-                self._foreground_guard_session_until,
-                now + self.FOREGROUND_GUARD_MS / 1000.0,
-            )
         if self._foreground_guard_retry_pending:
             return True
         if self._foreground_guard_attempts >= self.FOREGROUND_GUARD_MAX_ATTEMPTS:
@@ -2844,39 +2826,47 @@ class MainWindow(QMainWindow):
         self._foreground_guard_attempts += 1
         self._foreground_guard_retry_pending = True
         logger.info(
-            "[UI] foreground stolen after show; re-asserting panel (attempt %s/%s, prior_owner=%s) thief=%s",
+            "[UI] foreground stolen after show; re-asserting panel (attempt %s/%s)",
             self._foreground_guard_attempts,
             self.FOREGROUND_GUARD_MAX_ATTEMPTS,
-            stolen_by_prior,
-            self._foreground_window_description(),
         )
         QTimer.singleShot(
             self.FOREGROUND_GUARD_RETRY_MS, self._reassert_foreground_after_steal
         )
         return True
 
-    def _foreground_hwnd(self) -> int:
+    def always_on_top(self) -> bool:
+        return bool(self._always_on_top)
+
+    def set_always_on_top(self, enabled: bool) -> None:
+        """Pinned mode for emulator / fullscreen game users.
+
+        When on, the panel is kept above other windows and never hides on
+        deactivate; it closes only via Esc, paste, hotkey or the titlebar.
+        """
+        self._always_on_top = bool(enabled)
+        if self.isVisible():
+            self._apply_window_topmost(self._always_on_top)
+
+    def _apply_window_topmost(self, enabled: bool) -> None:
         if sys.platform != "win32":
-            return 0
+            return
+        if self._topmost_applied == enabled:
+            return
         try:
             import ctypes
 
-            return int(ctypes.windll.user32.GetForegroundWindow() or 0)
-        except Exception:
-            return 0
-
-    def _remember_prior_foreground(self) -> int:
-        """Record the window that was in front when the hotkey summoned the
-        panel. If it and only it steals the foreground back, the panel is being
-        pushed behind by the same app (e.g. an emulator) rather than the user
-        switching to something else."""
-        if self._foreground_window_owner_is_self() is not False:
-            return 0
-        return self._foreground_hwnd()
-
-    def _steal_source_is_prior_window(self) -> bool:
-        prior = self._foreground_before_show
-        return bool(prior) and self._foreground_hwnd() == prior
+            user32 = ctypes.windll.user32
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            hwnd_insert_after = -1 if enabled else -2  # HWND_TOPMOST / NOTOPMOST
+            flags = 0x0001 | 0x0002 | 0x0010  # NOSIZE | NOMOVE | NOACTIVATE
+            if user32.SetWindowPos(hwnd, hwnd_insert_after, 0, 0, 0, 0, flags):
+                self._topmost_applied = enabled
+                logger.info("[UI] always_on_top=%s applied", enabled)
+        except Exception as exc:
+            logger.debug("[UI] _apply_window_topmost failed: %s", exc)
 
     def _foreground_window_description(self) -> str:
         """Human-readable identity of the foreground window, for the log.
@@ -2942,12 +2932,15 @@ class MainWindow(QMainWindow):
             self.isActiveWindow(),
             self._foreground_guard_active(),
         )
+        if reason in ("deactivate", "foreground_watch"):
+            logger.info(
+                "[UI] panel hidden after foreground change; now in front: %s",
+                self._foreground_window_description(),
+            )
         self._panel_visible = False
         self._foreground_guard_until = 0.0
-        self._foreground_guard_session_until = 0.0
         self._foreground_guard_attempts = 0
         self._foreground_guard_retry_pending = False
-        self._foreground_before_show = 0
         self._panel_had_focus = False
         self._panel_watch_timer.stop()
         self._resize_cursor_timer.stop()
@@ -2982,6 +2975,9 @@ class MainWindow(QMainWindow):
         # window still gets the themed caption.
         self._apply_titlebar_theme()
         self._apply_window_backdrop()
+        # Re-assert the topmost/normal state: hiding a window keeps its z-order
+        # style, so a show after toggling the setting must correct it.
+        self._apply_window_topmost(self._always_on_top)
         self.window_shown.emit()
 
     def hideEvent(self, event) -> None:
@@ -3026,6 +3022,8 @@ class MainWindow(QMainWindow):
         (some apps such as IM clients take foreground without a clean event)."""
         if not self._panel_visible:
             self._panel_watch_timer.stop()
+            return
+        if self._always_on_top:
             return
         if self._auto_hide_suspend_count > 0:
             return
@@ -3346,6 +3344,9 @@ class MainWindow(QMainWindow):
 
     def _hide_on_deactivate(self) -> None:
         if self._allow_close:
+            return
+        if self._always_on_top:
+            # Pinned mode: stay visible until Esc / paste / hotkey / close.
             return
         if self._tray_icon is None or not self._tray_icon.isVisible():
             return

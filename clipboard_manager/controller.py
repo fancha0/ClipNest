@@ -147,6 +147,7 @@ class AppController:
         self._auto_check_update = True
         self._diagnostic_logging = True
         self._capture_enabled = True
+        self._always_on_top = False
         self._vacuum_signals = _VacuumSignals()
         self._vacuum_running = False
         self._vacuum_hint_pending = False
@@ -197,6 +198,10 @@ class AppController:
             self._repository.get_setting("capture_enabled") or "1"
         ) == "1"
         self._window.set_capture_enabled(self._capture_enabled)
+        self._always_on_top = (
+            self._repository.get_setting("always_on_top") or "0"
+        ) == "1"
+        self._window.set_always_on_top(self._always_on_top)
         self._window.set_capture_toggle_hotkey_text(self._capture_toggle_hotkey_text)
         self._window.set_data_stats_provider(self._collect_data_stats)
         self._window.set_item_drag_mime_provider(self._build_item_drag_mime)
@@ -1601,6 +1606,17 @@ class AppController:
                     errors.append(
                         f"暂停/恢复快捷键注册失败：{start_error or '未知错误'}（未修改）"
                     )
+
+        always_on_top = bool(getattr(payload, "always_on_top", False))
+        if always_on_top != self._always_on_top:
+            self._always_on_top = always_on_top
+            self._repository.set_setting("always_on_top", "1" if always_on_top else "0")
+            self._window.set_always_on_top(always_on_top)
+            messages.append(
+                "面板已置顶，失焦后不会自动隐藏"
+                if always_on_top
+                else "面板已恢复为失焦自动隐藏"
+            )
 
         self._on_appearance_change_requested(payload.appearance)
 

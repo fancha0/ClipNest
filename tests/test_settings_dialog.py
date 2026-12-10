@@ -89,6 +89,12 @@ class SettingsDialogApplyTests(unittest.TestCase):
         dialog = self._make_dialog()
         self.assertEqual(dialog.result_payload().capture_toggle_hotkey, "Ctrl+Shift+P")
 
+    def test_always_on_top_defaults_false_and_reflects_toggle(self) -> None:
+        dialog = self._make_dialog()
+        self.assertFalse(dialog.result_payload().always_on_top)
+        dialog.always_on_top_chk.setChecked(True)
+        self.assertTrue(dialog.result_payload().always_on_top)
+
     def test_backdrop_blur_default_true(self) -> None:
         dialog = self._make_dialog()
         self.assertTrue(dialog.result_payload().appearance.backdrop_blur)
