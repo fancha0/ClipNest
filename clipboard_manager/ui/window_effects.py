@@ -35,6 +35,56 @@ def _available() -> bool:
     return sys.platform == "win32"
 
 
+_BACKDROP_SUPPORTED: bool | None = None
+
+
+def backdrop_supported() -> bool:
+    """系统这边到底允不允许窗口透明/模糊。
+
+    acrylic 会在这几种情况静默失效，失败时不会有任何报错：
+      * 远程桌面（RDP）会话：Windows 直接关掉透明效果；
+      * 设置里关掉「透明效果」（EnableTransparency = 0）；
+      * 精简系统 / 驱动异常 / 省电模式。
+
+    失效时装了 acrylic 的窗口只剩我们自己画的底色；「通透」档的
+    window_alpha 只有 26，等于把文字直接糊在桌面上。所以这里给一个
+    保守探测：只有明确知道不支持时才返回 False。
+    """
+    global _BACKDROP_SUPPORTED
+    if _BACKDROP_SUPPORTED is not None:
+        return _BACKDROP_SUPPORTED
+    supported = True
+    if not _available():
+        supported = False
+    else:
+        try:
+            # SM_REMOTESESSION
+            if ctypes.windll.user32.GetSystemMetrics(0x1000):
+                supported = False
+        except Exception:
+            logger.debug("remote session probe failed", exc_info=True)
+        if supported:
+            try:
+                import winreg
+
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                ) as key:
+                    value = winreg.QueryValueEx(key, "EnableTransparency")[0]
+                if not int(value):
+                    supported = False
+            except OSError:
+                # 键不存在（未登录桌面 / 精简系统）时不要误判，维持开启。
+                pass
+            except Exception:
+                logger.debug("transparency probe failed", exc_info=True)
+    _BACKDROP_SUPPORTED = supported
+    if not supported:
+        logger.info("[UI] system backdrop unsupported; falling back to opaque glass")
+    return supported
+
+
 def _apply(hwnd: int, accent_state: int, gradient_color: int) -> bool:
     if not _available() or not hwnd:
         return False

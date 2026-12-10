@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 from .frosted_overlay import FrostedOverlay
 from .theme import current_theme_tokens
 from .title_bar import TitleBar
-from .window_effects import apply_acrylic, argb_tint, disable_backdrop
+from .window_effects import apply_acrylic, argb_tint, backdrop_supported, disable_backdrop
 
 _dialog_size_cache: dict[str, tuple[int, int]] = {}
 
@@ -140,7 +140,7 @@ class ResizableDialog(QDialog):
         self.content_layout.setContentsMargins(18, 14, 18, 16)
         self.content_layout.setSpacing(10)
 
-        self._frosted_overlay = FrostedOverlay(self._glass_root)
+        self._frosted_overlay = FrostedOverlay(self._glass_root, thickness=True)
         self._frosted_overlay.setGeometry(self._glass_root.rect())
         self._frosted_overlay.raise_()
 
@@ -341,7 +341,11 @@ class ResizableDialog(QDialog):
             hwnd = int(self.winId())
         except Exception:
             return
-        if tokens.backdrop_blur and tokens.glass_strength == "transparent":
+        if (
+            tokens.backdrop_blur
+            and tokens.glass_strength == "transparent"
+            and backdrop_supported()
+        ):
             apply_acrylic(hwnd, argb_tint(tokens.main_window_bg, 120))
         else:
             disable_backdrop(hwnd)

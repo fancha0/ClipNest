@@ -86,7 +86,7 @@ from .item_presenter import present_item
 from .item_preview import ItemPreviewPopup
 from .item_delegate import ClipItemDelegate
 from .frosted_overlay import FrostedOverlay
-from .window_effects import apply_acrylic, argb_tint, disable_backdrop
+from .window_effects import apply_acrylic, argb_tint, backdrop_supported, disable_backdrop
 from .title_bar import TitleBar
 from .feedback import (
     ExportProgressDialog,
@@ -1528,7 +1528,9 @@ class MainWindow(QMainWindow):
         self._note_font_size = 13
         self._pinned_accent_color = "#1fb8cb"
         self._appearance: AppearanceSettings = default_appearance_settings()
-        self._theme_tokens: ThemeTokens = build_theme_tokens_from_appearance(self._appearance)
+        self._theme_tokens: ThemeTokens = build_theme_tokens_from_appearance(
+            self._render_appearance(self._appearance)
+        )
         self._tabs_snapshot: list[Tab] = []
         self._allow_close = False
         self._tray_message_shown = False
@@ -1832,7 +1834,7 @@ class MainWindow(QMainWindow):
         self.inline_save_btn.clicked.connect(self._on_inline_edit_save_clicked)
         self.inline_cancel_btn.clicked.connect(self.hide_inline_editor)
         self._build_settings_menu()
-        self._frosted_overlay = FrostedOverlay(root)
+        self._frosted_overlay = FrostedOverlay(root, thickness=True)
         self._frosted_overlay.setGeometry(root.rect())
         self._frosted_overlay.raise_()
         self._apply_theme()
@@ -2564,12 +2566,29 @@ class MainWindow(QMainWindow):
     def theme_mode(self) -> str:
         return getattr(self, "_theme_mode", "follow_system")
 
+    def _render_appearance(self, appearance: AppearanceSettings) -> AppearanceSettings:
+        """把用户选的「通透」档在系统不支持时降级成「磨砂」档再拿去渲染。
+
+        用户保存的偏好不动，只是这次渲染别硬上 window_alpha=26 —— acrylic
+        在远程桌面 / 关闭「透明效果」的机器上会静默失效，那时文字会直接
+        糊到桌面上。降级后 acrylic 也不会被打开，两者保持一致。
+        """
+        if (
+            str(getattr(appearance, "glass_strength", "")) == "transparent"
+            and bool(getattr(appearance, "backdrop_blur", True))
+            and not backdrop_supported()
+        ):
+            return replace(appearance, glass_strength="glass")
+        return appearance
+
     def set_appearance(self, appearance: AppearanceSettings) -> None:
         self._appearance = appearance
         self._backdrop_blur_enabled = bool(
             getattr(appearance, "backdrop_blur", True)
         )
-        self._theme_tokens = build_theme_tokens_from_appearance(appearance)
+        self._theme_tokens = build_theme_tokens_from_appearance(
+            self._render_appearance(appearance)
+        )
         if self._item_delegate is not None:
             self._item_delegate.set_theme_tokens(self._theme_tokens)
             self._item_delegate.set_antialias_enabled(appearance.item_antialias)

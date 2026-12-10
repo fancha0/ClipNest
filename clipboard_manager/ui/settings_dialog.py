@@ -577,7 +577,8 @@ class SettingsDialog(ResizableDialog):
             SettingRow(
                 "背景模糊",
                 self.backdrop_blur_chk,
-                "「通透」档会模糊桌面背景；个别机器卡顿可关闭。",
+                "「通透」档会模糊桌面背景；个别机器卡顿可关闭。"
+                "系统关闭透明效果或远程桌面下会自动改用磨砂底色。",
             )
         )
         display_section.add_row(SettingRow("恢复默认外观", reset_btn))
