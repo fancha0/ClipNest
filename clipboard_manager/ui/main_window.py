@@ -86,6 +86,7 @@ from .item_presenter import present_item
 from .item_preview import ItemPreviewPopup
 from .item_delegate import ClipItemDelegate
 from .frosted_overlay import FrostedOverlay
+from .glass_backdrop import GlassBackdrop
 from .window_effects import apply_acrylic, argb_tint, backdrop_supported, disable_backdrop
 from .title_bar import TitleBar
 from .feedback import (
@@ -1591,7 +1592,7 @@ class MainWindow(QMainWindow):
             app.setWindowIcon(icon)
 
     def _build_ui(self) -> None:
-        root = QWidget(self)
+        root = GlassBackdrop(self)
         root.setObjectName("rootGlass")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
@@ -2596,6 +2597,7 @@ class MainWindow(QMainWindow):
         self._apply_theme()
         self._apply_titlebar_theme()
         self._apply_window_backdrop()
+        self._refresh_glass_backdrops()
         self.item_list.viewport().update()
 
     def _apply_window_backdrop(self) -> None:
@@ -4131,6 +4133,20 @@ class MainWindow(QMainWindow):
         if central is not None:
             central.update()
         self.update()
+
+    def _refresh_glass_backdrops(self) -> None:
+        """把新的透明度/底色同步给已经打开的玻璃弹窗。
+
+        设置窗口正开着时改「背景模糊」，stylesheet 不会变，所以弹窗收不到
+        style 变化事件，只能挨个通知一次。
+        """
+        app = QApplication.instance()
+        if app is None:
+            return
+        for widget in app.topLevelWidgets():
+            refresh = getattr(widget, "_refresh_glass_backdrop", None)
+            if callable(refresh):
+                refresh(self._theme_tokens)
 
 
     def _apply_light_theme(self) -> None:

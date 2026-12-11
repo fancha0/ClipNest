@@ -11,7 +11,7 @@ import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImage
@@ -1800,6 +1800,40 @@ class ClipRepository:
         finally:
             if owns_conn:
                 conn.close()
+
+    def get_settings(self, keys: Sequence[str]) -> dict[str, Optional[str]]:
+        """一次读取多个设置。
+
+        `get_setting` 每条都要新开一条连接，而 `_open_connection` 要跑 9 条
+        PRAGMA。设置页「应用」时要读写十几个键，实测单条连接约 1ms，乘上
+        十几条就明显了；批量读共用一条连接只需要一次开销。
+        """
+        unique_keys = list(dict.fromkeys(keys))
+        if not unique_keys:
+            return {}
+        result: dict[str, Optional[str]] = dict.fromkeys(unique_keys)
+        placeholders = ",".join("?" * len(unique_keys))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT key, value FROM settings WHERE key IN ({placeholders})",
+                tuple(unique_keys),
+            ).fetchall()
+        for row in rows:
+            result[row["key"]] = row["value"]
+        return result
+
+    def set_settings(self, values: Mapping[str, str]) -> None:
+        """一次写入多个设置，语义与多次 `set_setting` 相同但只用一条连接。"""
+        if not values:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO settings(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                list(values.items()),
+            )
 
     def set_setting(self, key: str, value: str, conn: Optional[sqlite3.Connection] = None) -> None:
         owns_conn = conn is None

@@ -8,6 +8,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 
 from .frosted_overlay import FrostedOverlay
+from .glass_backdrop import GlassBackdrop
 from .theme import current_theme_tokens
 from .title_bar import TitleBar
 from .window_effects import apply_acrylic, argb_tint, backdrop_supported, disable_backdrop
@@ -111,7 +112,7 @@ class ResizableDialog(QDialog):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        self._glass_root = QWidget(self)
+        self._glass_root = GlassBackdrop(self)
         self._glass_root.setObjectName("glassDialogRoot")
         shell.addWidget(self._glass_root)
 
@@ -337,6 +338,9 @@ class ResizableDialog(QDialog):
 
     def _apply_glass_backdrop(self, tokens=None) -> None:
         tokens = tokens or current_theme_tokens()
+        root = getattr(self, "_glass_root", None)
+        if root is not None:
+            root.update()
         try:
             hwnd = int(self.winId())
         except Exception:
@@ -349,6 +353,12 @@ class ResizableDialog(QDialog):
             apply_acrylic(hwnd, argb_tint(tokens.main_window_bg, 120))
         else:
             disable_backdrop(hwnd)
+
+    def _refresh_glass_backdrop(self, tokens=None) -> None:
+        """主窗口改外观时被调用：刷新底色/边框，并同步 acrylic。"""
+        if not self._frameless_glass:
+            return
+        self._apply_glass_backdrop(tokens)
 
     def _apply_titlebar_theme(self) -> None:
         try:

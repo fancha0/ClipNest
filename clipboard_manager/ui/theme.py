@@ -515,6 +515,33 @@ def current_theme_tokens() -> ThemeTokens:
     return _LATEST_TOKENS or default_light_business_theme()
 
 
+def window_backdrop_alpha(tokens: ThemeTokens) -> int:
+    """窗口底色渐变的不透明度。
+
+    这个值以前写在 stylesheet 里，切换「背景模糊」就得整窗重新 polish
+    （设置窗口开着时实测 0.6~0.8 秒）。现在改为由 GlassBackdrop 自己绘制，
+    切换模糊只触发一次重绘。
+    """
+    if tokens.glass_strength == "standard":
+        alpha = 238
+    elif tokens.glass_strength == "glass":
+        alpha = 206
+    else:
+        alpha = 168
+    if tokens.backdrop_blur and tokens.glass_strength == "transparent":
+        # 通透 + 模糊：窗口底色压到很低，颜色主要由 acrylic 染色提供。
+        alpha = 26
+    return alpha
+
+
+def window_backdrop_stops(tokens: ThemeTokens) -> tuple[tuple[float, str], ...]:
+    return (
+        (0.0, tokens.window_start or tokens.main_window_bg),
+        (0.52, tokens.window_end or tokens.main_window_bg),
+        (1.0, tokens.main_window_bg),
+    )
+
+
 def build_app_stylesheet(tokens: ThemeTokens) -> str:
     global _LATEST_TOKENS
     _LATEST_TOKENS = tokens
@@ -548,31 +575,18 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         row_alpha = 24 if tokens.is_dark else 176
         footer_alpha = 186 if tokens.is_dark else 174
         item_alpha = 186 if tokens.is_dark else 176
-        window_alpha = 238
     elif tokens.glass_strength == "glass":
         left_alpha = 184 if tokens.is_dark else 184
         nav_alpha = 132 if tokens.is_dark else 96
         row_alpha = 12 if tokens.is_dark else 104
         footer_alpha = 128 if tokens.is_dark else 110
         item_alpha = 158 if tokens.is_dark else 128
-        window_alpha = 206
     else:
         left_alpha = 160 if tokens.is_dark else 150
         nav_alpha = 92 if tokens.is_dark else 72
         row_alpha = 8 if tokens.is_dark else 62
         footer_alpha = 92 if tokens.is_dark else 78
         item_alpha = 132 if tokens.is_dark else 96
-        window_alpha = 168
-    blur_on = bool(tokens.backdrop_blur) and tokens.glass_strength == "transparent"
-    if blur_on:
-        # 通透 + 模糊：窗口底色压到很低，颜色主要由 acrylic 染色提供。
-        window_alpha = 26
-    wr, wg, wb = _hex_to_rgb(tokens.window_start, tokens.main_window_bg)
-    er, eg, eb = _hex_to_rgb(tokens.window_end, tokens.main_window_bg)
-    br, bg, bb = _hex_to_rgb(tokens.main_window_bg, tokens.main_window_bg)
-    window_start_rgba = f"rgba({wr}, {wg}, {wb}, {window_alpha})"
-    window_end_rgba = f"rgba({er}, {eg}, {eb}, {window_alpha})"
-    window_base_rgba = f"rgba({br}, {bg}, {bb}, {window_alpha})"
     left_panel_bg = f"rgba(15, 27, 48, {left_alpha})" if tokens.is_dark else f"rgba(246, 250, 255, {left_alpha})"
     nav_bg = f"rgba(12, 24, 44, {nav_alpha})" if tokens.is_dark else f"rgba(232, 242, 252, {nav_alpha})"
     footer_bg = f"rgba(12, 24, 44, {footer_alpha})" if tokens.is_dark else f"rgba(232, 242, 252, {footer_alpha})"
@@ -603,11 +617,6 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         QMainWindow {{
             background: transparent;
         }}
-        QWidget#rootGlass {{
-            background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
-                stop: 0 {window_start_rgba}, stop: 0.52 {window_end_rgba}, stop: 1 {window_base_rgba});
-            border: 1px solid {tokens.panel_border};
-        }}
         QWidget {{
             background: transparent;
             color: {tokens.text_primary};
@@ -621,11 +630,6 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         QDialog[glassDialog="true"] {{
             background: transparent;
             border: none;
-        }}
-        QWidget#glassDialogRoot {{
-            background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
-                stop: 0 {window_start_rgba}, stop: 0.52 {window_end_rgba}, stop: 1 {window_base_rgba});
-            border: 1px solid {tokens.panel_border};
         }}
         QDialog QLabel, QMessageBox QLabel, QInputDialog QLabel {{
             background: transparent;

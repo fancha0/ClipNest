@@ -675,6 +675,21 @@ class ClipRepositoryTests(unittest.TestCase):
         self.assertEqual(segments[0]["image_blob"], b"img-first")
         self.assertEqual(segments[1]["content"], "text-after")
 
+    def test_batch_settings_round_trip(self) -> None:
+        # 设置页「应用」要把十几个键一起读回来确认，逐条开连接太贵，
+        # 批量读写必须和单条读写语义一致（包括缺失键返回 None）。
+        repo = self._make_repo(self.db_path, max_items_per_tab=500)
+        repo.set_settings({"batch_a": "1", "batch_b": "hello", "batch_c": "0"})
+        self.assertEqual(repo.get_setting("batch_a"), "1")
+        self.assertEqual(repo.get_setting("batch_b"), "hello")
+        repo.set_settings({"batch_b": "updated"})
+        values = repo.get_settings(("batch_a", "batch_b", "batch_missing", "batch_a"))
+        self.assertEqual(
+            values,
+            {"batch_a": "1", "batch_b": "updated", "batch_missing": None},
+        )
+        self.assertEqual(repo.get_settings(()), {})
+
     def test_capture_tab_setting_initialized(self) -> None:
         repo = self._make_repo(self.db_path, max_items_per_tab=500)
         first_tab_id = _tab_ids(repo)[0]

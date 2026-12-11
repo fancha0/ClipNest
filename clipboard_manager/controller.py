@@ -356,14 +356,28 @@ class AppController:
         self._update_service.download_succeeded.connect(self._on_update_download_succeeded)
         self._update_service.download_failed.connect(self._on_update_download_failed)
 
-    def _parse_int_setting(self, key: str) -> Optional[int]:
-        value = self._repository.get_setting(key)
-        if value is None:
+    @staticmethod
+    def _parse_int_raw(raw: Optional[str]) -> Optional[int]:
+        if raw is None:
             return None
         try:
-            return int(value)
+            return int(raw)
         except ValueError:
             return None
+
+    @staticmethod
+    def _parse_bool_raw(raw: Optional[str], default: bool) -> bool:
+        if raw is None:
+            return bool(default)
+        value = raw.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"0", "false", "no", "off"}:
+            return False
+        return bool(default)
+
+    def _parse_int_setting(self, key: str) -> Optional[int]:
+        return self._parse_int_raw(self._repository.get_setting(key))
 
     def _parse_splitter_sizes_setting(self) -> Optional[tuple[int, int]]:
         value = (self._repository.get_setting("main_splitter_sizes") or "").strip()
@@ -382,15 +396,7 @@ class AppController:
         return left, right
 
     def _parse_bool_setting(self, key: str, default: bool) -> bool:
-        raw = self._repository.get_setting(key)
-        if raw is None:
-            return bool(default)
-        value = raw.strip().lower()
-        if value in {"1", "true", "yes", "on"}:
-            return True
-        if value in {"0", "false", "no", "off"}:
-            return False
-        return bool(default)
+        return self._parse_bool_raw(self._repository.get_setting(key), default)
 
     @staticmethod
     def _normalize_hex(value: Optional[str], fallback: str) -> str:
@@ -401,60 +407,74 @@ class AppController:
 
     def _load_appearance_settings(self) -> AppearanceSettings:
         defaults = default_appearance_settings()
-        font_size = self._parse_int_setting("appearance_font_size")
+        raw = self._repository.get_settings(
+            (
+                "appearance_window_bg",
+                "appearance_font_size",
+                "appearance_item_bg",
+                "appearance_item_selected_bg",
+                "appearance_show_scrollbar",
+                "appearance_item_antialias",
+                "appearance_theme_style",
+                "appearance_accent_color",
+                "appearance_backdrop_blur",
+                "appearance_show_item_type",
+            )
+        )
+        font_size = self._parse_int_raw(raw.get("appearance_font_size"))
         if font_size is None:
             font_size = defaults.font_size
         return AppearanceSettings(
             window_bg=self._normalize_hex(
-                self._repository.get_setting("appearance_window_bg"),
+                raw.get("appearance_window_bg"),
                 defaults.window_bg,
             ),
             font_size=max(10, min(28, int(font_size))),
             item_bg=self._normalize_hex(
-                self._repository.get_setting("appearance_item_bg"),
+                raw.get("appearance_item_bg"),
                 defaults.item_bg,
             ),
             item_selected_bg=self._normalize_hex(
-                self._repository.get_setting("appearance_item_selected_bg"),
+                raw.get("appearance_item_selected_bg"),
                 defaults.item_selected_bg,
             ),
-            show_scrollbar=self._parse_bool_setting(
-                "appearance_show_scrollbar",
+            show_scrollbar=self._parse_bool_raw(
+                raw.get("appearance_show_scrollbar"),
                 defaults.show_scrollbar,
             ),
-            item_antialias=self._parse_bool_setting(
-                "appearance_item_antialias",
+            item_antialias=self._parse_bool_raw(
+                raw.get("appearance_item_antialias"),
                 defaults.item_antialias,
             ),
-            theme_style=normalize_theme_style(self._repository.get_setting("appearance_theme_style")),
+            theme_style=normalize_theme_style(raw.get("appearance_theme_style")),
             # 玻璃强度设置项已移除，统一使用「通透」。
             glass_strength="transparent",
-            accent_color=normalize_accent_color(self._repository.get_setting("appearance_accent_color")),
-            backdrop_blur=self._parse_bool_setting(
-                "appearance_backdrop_blur",
+            accent_color=normalize_accent_color(raw.get("appearance_accent_color")),
+            backdrop_blur=self._parse_bool_raw(
+                raw.get("appearance_backdrop_blur"),
                 defaults.backdrop_blur,
             ),
-            show_item_type=self._parse_bool_setting(
-                "appearance_show_item_type",
+            show_item_type=self._parse_bool_raw(
+                raw.get("appearance_show_item_type"),
                 defaults.show_item_type,
             ),
         )
 
     def _save_appearance_settings(self, appearance: AppearanceSettings) -> None:
-        self._repository.set_setting("appearance_window_bg", appearance.window_bg)
-        self._repository.set_setting("appearance_font_size", str(int(appearance.font_size)))
-        self._repository.set_setting("appearance_item_bg", appearance.item_bg)
-        self._repository.set_setting("appearance_item_selected_bg", appearance.item_selected_bg)
-        self._repository.set_setting("appearance_show_scrollbar", "1" if appearance.show_scrollbar else "0")
-        self._repository.set_setting("appearance_item_antialias", "1" if appearance.item_antialias else "0")
-        self._repository.set_setting("appearance_theme_style", appearance.theme_style)
-        self._repository.set_setting("appearance_glass_strength", appearance.glass_strength)
-        self._repository.set_setting("appearance_accent_color", appearance.accent_color)
-        self._repository.set_setting(
-            "appearance_backdrop_blur", "1" if appearance.backdrop_blur else "0"
-        )
-        self._repository.set_setting(
-            "appearance_show_item_type", "1" if appearance.show_item_type else "0"
+        self._repository.set_settings(
+            {
+                "appearance_window_bg": appearance.window_bg,
+                "appearance_font_size": str(int(appearance.font_size)),
+                "appearance_item_bg": appearance.item_bg,
+                "appearance_item_selected_bg": appearance.item_selected_bg,
+                "appearance_show_scrollbar": "1" if appearance.show_scrollbar else "0",
+                "appearance_item_antialias": "1" if appearance.item_antialias else "0",
+                "appearance_theme_style": appearance.theme_style,
+                "appearance_glass_strength": appearance.glass_strength,
+                "appearance_accent_color": appearance.accent_color,
+                "appearance_backdrop_blur": "1" if appearance.backdrop_blur else "0",
+                "appearance_show_item_type": "1" if appearance.show_item_type else "0",
+            }
         )
 
     def _system_dark(self) -> bool:

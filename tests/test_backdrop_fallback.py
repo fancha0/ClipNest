@@ -6,8 +6,10 @@ from unittest import mock
 
 from clipboard_manager.ui import main_window
 from clipboard_manager.ui.theme import (
+    build_app_stylesheet,
     build_theme_tokens_from_appearance,
     default_appearance_settings,
+    window_backdrop_alpha,
 )
 
 # 用户机器上 acrylic 可能静默失效（远程桌面 / 关闭「透明效果」/ 精简系统）。
@@ -48,10 +50,25 @@ class BackdropFallbackTests(unittest.TestCase):
     def test_downgraded_tokens_stop_being_see_through(self) -> None:
         with mock.patch.object(main_window, "backdrop_supported", return_value=False):
             rendered = render(self.appearance)
-        stylesheet = main_window.build_app_stylesheet(
-            build_theme_tokens_from_appearance(rendered)
+        tokens = build_theme_tokens_from_appearance(rendered)
+        # 降级后不能再是「几乎全透」的 26，否则文字会糊在桌面上。
+        self.assertGreaterEqual(window_backdrop_alpha(tokens), 150)
+
+    def test_blur_toggle_does_not_change_the_stylesheet(self) -> None:
+        # 背景模糊以前会改 stylesheet，应用一次要重新 polish 整个应用
+        # （设置窗口开着约 0.6~0.8 秒）。现在透明度由 GlassBackdrop 绘制，
+        # 开关模糊必须保持 stylesheet 不变，否则又会退化成卡顿。
+        base = build_theme_tokens_from_appearance(
+            dataclasses.replace(self.appearance, backdrop_blur=True)
         )
-        self.assertNotIn("rgba(233, 241, 234, 26)", stylesheet)
+        no_blur = build_theme_tokens_from_appearance(
+            dataclasses.replace(self.appearance, backdrop_blur=False)
+        )
+        self.assertEqual(
+            build_app_stylesheet(base), build_app_stylesheet(no_blur)
+        )
+        self.assertEqual(window_backdrop_alpha(base), 26)
+        self.assertEqual(window_backdrop_alpha(no_blur), 168)
 
     def test_fallback_still_uses_the_user_palette(self) -> None:
         custom = dataclasses.replace(self.appearance, window_bg="#123456")
