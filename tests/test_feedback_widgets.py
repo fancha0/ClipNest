@@ -25,7 +25,9 @@ class GlassDialogCoverageTests(unittest.TestCase):
         )
         self.assertIsNotNone(dialog.findChild(QWidget, "glassDialogRoot"))
         self.assertIsNotNone(dialog._title_bar)
-        self.assertTrue(dialog._title_bar._collapse_btn.isHidden())
+        self.assertTrue(dialog._title_bar._pin_btn.isHidden())
+        self.assertTrue(dialog._title_bar._minimize_btn.isHidden())
+        self.assertTrue(dialog._title_bar._maximize_btn.isHidden())
         dialog.deleteLater()
 
     def test_feedback_dialogs_use_glass_shell(self) -> None:

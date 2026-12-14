@@ -172,6 +172,16 @@ def line_icon(kind: str, color: str = "#5a6a7e", size: int = 16) -> QIcon:
     elif kind == "close":
         painter.drawLine(p(4, 4), p(12, 12))
         painter.drawLine(p(12, 4), p(4, 12))
+    elif kind == "minimize":
+        painter.drawLine(p(3.6, 8), p(12.4, 8))
+    elif kind == "maximize":
+        painter.drawRoundedRect(QRectF(4.2 * s, 4.2 * s, 7.6 * s, 7.6 * s), 1.0 * s, 1.0 * s)
+    elif kind == "restore":
+        painter.drawRoundedRect(QRectF(3.4 * s, 5.6 * s, 7.0 * s, 7.0 * s), 1.0 * s, 1.0 * s)
+        painter.drawLine(p(6.2, 5.6), p(6.2, 3.4))
+        painter.drawLine(p(6.2, 3.4), p(12.6, 3.4))
+        painter.drawLine(p(12.6, 3.4), p(12.6, 9.8))
+        painter.drawLine(p(12.6, 9.8), p(10.4, 9.8))
     elif kind == "collapse":
         painter.drawLine(p(4, 6.5), p(8, 10.5))
         painter.drawLine(p(8, 10.5), p(12, 6.5))

@@ -1412,6 +1412,63 @@ class MultiSelectDialog(ResizableDialog):
 
 
 
+def _prepare_user32(user32) -> None:
+    """Declare pointer-sized Win32 signatures before calling them.
+
+    ctypes passes plain integers as 32-bit values. On 64-bit Windows that
+    turns HWND_TOPMOST (-1) into 0x00000000FFFFFFFF, so SetWindowPos fails
+    with ERROR_INVALID_WINDOW_HANDLE and the pin/always-on-top toggle silently
+    does nothing. Declaring the signatures also protects HWNDs above 2^31.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.SetFocus.argtypes = [wintypes.HWND]
+    user32.SetFocus.restype = wintypes.HWND
+
+    user32.AttachThreadInput.argtypes = [
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.BOOL,
+    ]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+
+
 class MainWindow(QMainWindow):
     # A game or emulator can grab the foreground the instant the hotkey shows
     # the panel. Hold it for a very short grace window instead of auto-hiding,
@@ -1458,6 +1515,7 @@ class MainWindow(QMainWindow):
     clear_all_data_requested = Signal()
     vacuum_database_requested = Signal()
     window_shown = Signal()
+    always_on_top_changed = Signal(bool)
     settings_save_requested = Signal(object)
     check_update_requested = Signal()
     update_download_requested = Signal(str, str, int, str)
@@ -1601,7 +1659,13 @@ class MainWindow(QMainWindow):
 
         icon_pixmap = self.windowIcon().pixmap(18, 18)
         self._title_bar = TitleBar(APP_NAME, icon_pixmap, root)
-        self._title_bar.collapse_requested.connect(self._on_titlebar_collapse)
+        self._title_bar.set_pin_visible(True)
+        self._title_bar.set_minimize_visible(True)
+        self._title_bar.set_maximize_visible(True)
+        self._title_bar.set_pin_active(self._always_on_top)
+        self._title_bar.pin_toggled.connect(self._on_titlebar_pin_toggled)
+        self._title_bar.minimize_requested.connect(self._on_titlebar_minimize)
+        self._title_bar.maximize_requested.connect(self._on_titlebar_maximize)
         self._title_bar.set_close_tooltip("隐藏到托盘")
         self._title_bar.quit_requested.connect(self._on_titlebar_close)
         outer.addWidget(self._title_bar)
@@ -2659,7 +2723,50 @@ class MainWindow(QMainWindow):
         if self._item_delegate is not None:
             self._item_delegate.set_pinned_color(self._pinned_accent_color)
         self.item_list.viewport().update()
+
+    def _active_visible_settings_dialog(self) -> Optional[SettingsDialog]:
+        """Return the settings dialog only while it is still on screen.
+
+        The dialog is application modal, so the main window is disabled for as
+        long as it is open. Callers use this to avoid trying to raise a window
+        that Windows will refuse to bring forward.
+        """
+        dialog = self._active_settings_dialog
+        if dialog is None:
+            return None
+        try:
+            if not dialog.isVisible():
+                return None
+        except RuntimeError:
+            # The C++ object was already deleted; drop the stale reference.
+            self._active_settings_dialog = None
+            return None
+        return dialog
+
+    def _raise_settings_dialog_if_open(self) -> bool:
+        """Bring the modal settings dialog forward instead of the dead panel.
+
+        While the dialog is open the panel is disabled, so a hotkey or tray
+        click that targets the panel does nothing visible. Route the request to
+        the dialog so the gesture always has an effect.
+        """
+        dialog = self._active_visible_settings_dialog()
+        if dialog is None:
+            return False
+        dialog.raise_()
+        dialog.activateWindow()
+        if sys.platform == "win32":
+            self._force_foreground_windows(target=dialog)
+        logger.info(
+            "[UI] hotkey/tray routed to open settings dialog visible=%s active=%s",
+            dialog.isVisible(),
+            dialog.isActiveWindow(),
+        )
+        return True
+
     def show_for_quick_paste(self) -> None:
+        if self._raise_settings_dialog_if_open():
+            return
         splitter_count = self._main_splitter.count() if self._main_splitter is not None else -1
         visible_before = self.isVisible()
         logger.info(
@@ -2764,16 +2871,19 @@ class MainWindow(QMainWindow):
             2500,
         )
 
-    def _force_foreground_windows(self, generation: int | None = None) -> None:
+    def _force_foreground_windows(
+        self, generation: int | None = None, *, target: Optional[QWidget] = None
+    ) -> None:
         if sys.platform != "win32":
             return
         if generation is not None and generation != self._foreground_generation:
             logger.debug("[UI] force_foreground skipped; generation stale")
             return
+        widget = target if target is not None else self
         # Delayed retries scheduled by show_for_quick_paste may fire after the
         # window was hidden again (fast show -> Enter-to-paste flow). Raw Win32
         # calls would resurrect the hidden window as a blank shell, so bail out.
-        if not self.should_hide_on_hotkey():
+        if target is None and not self.should_hide_on_hotkey():
             logger.debug("[UI] force_foreground skipped; window not visible")
             return
         try:
@@ -2781,7 +2891,8 @@ class MainWindow(QMainWindow):
 
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
-            hwnd = int(self.winId())
+            _prepare_user32(user32)
+            hwnd = int(widget.winId())
             if not hwnd:
                 return
 
@@ -2807,7 +2918,13 @@ class MainWindow(QMainWindow):
             try:
                 user32.ShowWindow(hwnd, sw_restore)
                 user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, flags)
-                user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, flags)
+                if target is None and self._always_on_top:
+                    # Pinned: keep the topmost style instead of the classic
+                    # topmost -> notopmost dance, otherwise the panel silently
+                    # drops below other windows while still marked as pinned.
+                    self._topmost_applied = True
+                else:
+                    user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, flags)
                 user32.BringWindowToTop(hwnd)
                 user32.SetForegroundWindow(hwnd)
                 user32.SetFocus(hwnd)
@@ -2844,13 +2961,17 @@ class MainWindow(QMainWindow):
         A game or emulator can push the still-visible panel behind itself.
         In that case the hotkey should bring the panel forward instead of
         hiding it invisibly (which forced a second hotkey press).
-        Pinned mode always closes on the hotkey: the panel is deliberately
-        kept above other windows, so the press clearly means "close".
+        Pinned mode never hides on the hotkey: the pin means "keep this on the
+        desktop until I close it", so the press only re-asserts it on top.
         """
         if not self.should_hide_on_hotkey():
             return False
+        if self._active_visible_settings_dialog() is not None:
+            # The modal dialog owns the keyboard focus; the panel cannot be
+            # "in front", so a hotkey press should bring the dialog back.
+            return False
         if self._always_on_top:
-            return True
+            return False
         return self.isActiveWindow()
 
     def _foreground_guard_active(self) -> bool:
@@ -2885,21 +3006,25 @@ class MainWindow(QMainWindow):
         """Pinned mode for emulator / fullscreen game users.
 
         When on, the panel is kept above other windows and never hides on
-        deactivate; it closes only via Esc, paste, hotkey or the titlebar.
+        deactivate; it closes only via Esc, paste or the titlebar.
         """
         self._always_on_top = bool(enabled)
+        title_bar = getattr(self, "_title_bar", None)
+        if title_bar is not None:
+            title_bar.set_pin_active(self._always_on_top)
         if self.isVisible():
-            self._apply_window_topmost(self._always_on_top)
+            self._apply_window_topmost(self._always_on_top, force=True)
 
-    def _apply_window_topmost(self, enabled: bool) -> None:
+    def _apply_window_topmost(self, enabled: bool, *, force: bool = False) -> None:
         if sys.platform != "win32":
             return
-        if self._topmost_applied == enabled:
+        if not force and self._topmost_applied == enabled:
             return
         try:
             import ctypes
 
             user32 = ctypes.windll.user32
+            _prepare_user32(user32)
             hwnd = int(self.winId())
             if not hwnd:
                 return
@@ -2925,6 +3050,7 @@ class MainWindow(QMainWindow):
 
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
+            _prepare_user32(user32)
             hwnd = int(user32.GetForegroundWindow() or 0)
             if not hwnd:
                 return "none"
@@ -3060,12 +3186,31 @@ class MainWindow(QMainWindow):
     def hide_panel(self, reason: str = "manual") -> None:
         self._hide_panel(reason)
 
-    def _on_titlebar_collapse(self) -> None:
-        self._hide_panel("titlebar_collapse")
+    def _on_titlebar_pin_toggled(self, checked: bool) -> None:
+        logger.info("[UI] titlebar pin always_on_top=%s", bool(checked))
+        self.set_always_on_top(bool(checked))
+        self.always_on_top_changed.emit(bool(checked))
+
+    def _on_titlebar_minimize(self) -> None:
+        logger.info("[UI] titlebar minimize requested")
+        self.showMinimized()
+
+    def _on_titlebar_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     def _on_titlebar_close(self) -> None:
         self._hide_panel("titlebar_close")
         self._show_tray_hint_once()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            title_bar = getattr(self, "_title_bar", None)
+            if title_bar is not None:
+                title_bar.set_maximized(self.isMaximized())
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -3085,8 +3230,9 @@ class MainWindow(QMainWindow):
         self._apply_titlebar_theme()
         self._apply_window_backdrop()
         # Re-assert the topmost/normal state: hiding a window keeps its z-order
-        # style, so a show after toggling the setting must correct it.
-        self._apply_window_topmost(self._always_on_top)
+        # style, so a show after toggling the setting must correct it. Forced:
+        # the bookkeeping flag can go stale when another app shuffles z-order.
+        self._apply_window_topmost(self._always_on_top, force=True)
         self.window_shown.emit()
 
     def hideEvent(self, event) -> None:
@@ -3123,6 +3269,7 @@ class MainWindow(QMainWindow):
             import ctypes
 
             user32 = ctypes.windll.user32
+            _prepare_user32(user32)
             hwnd = user32.GetForegroundWindow()
             if not hwnd:
                 return None

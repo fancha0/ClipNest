@@ -128,7 +128,6 @@ class ResizableDialog(QDialog):
             else None
         )
         self._title_bar = TitleBar(self.windowTitle(), icon_pixmap, self._glass_root)
-        self._title_bar.set_collapse_visible(False)
         self._title_bar.set_close_visible(self._show_titlebar_close)
         self._title_bar.set_maximize_enabled(self._maximizable)
         self._title_bar.quit_requested.connect(self.reject)

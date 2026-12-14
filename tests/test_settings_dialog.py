@@ -363,7 +363,9 @@ class SettingsDialogGlassTests(unittest.TestCase):
         self.assertIsNotNone(glass_root)
         self.assertIsNotNone(dialog._frosted_overlay)
         self.assertEqual(dialog._title_bar.objectName(), "titleBar")
-        self.assertTrue(dialog._title_bar._collapse_btn.isHidden())
+        self.assertTrue(dialog._title_bar._pin_btn.isHidden())
+        self.assertTrue(dialog._title_bar._minimize_btn.isHidden())
+        self.assertTrue(dialog._title_bar._maximize_btn.isHidden())
 
     def test_dialog_accepts_cancel_after_frameless_change(self) -> None:
         dialog = SettingsDialogApplyTests._make_dialog()

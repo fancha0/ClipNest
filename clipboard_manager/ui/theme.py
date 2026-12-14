@@ -1171,6 +1171,9 @@ def _build_app_stylesheet_cached(tokens: ThemeTokens) -> str:
         QToolButton#titleBarButton:hover {{
             background: {nav_hover_bg};
         }}
+        QToolButton#titleBarButton:checked {{
+            background: {nav_hover_bg};
+        }}
         QToolButton#titleBarCloseButton:hover {{
             background: rgba(209, 83, 75, 210);
         }}

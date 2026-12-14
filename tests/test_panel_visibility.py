@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 import time
 import unittest
 from unittest import mock
@@ -8,9 +10,26 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 from clipboard_manager.ui.main_window import MainWindow
+
+
+class _SpySettingsDialog(QDialog):
+    """Minimal stand-in for the modal settings dialog (records activations)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.raise_calls = 0
+        self.activate_calls = 0
+
+    def raise_(self) -> None:  # noqa: N802 - Qt naming
+        self.raise_calls += 1
+        super().raise_()
+
+    def activateWindow(self) -> None:  # noqa: N802 - Qt naming
+        self.activate_calls += 1
+        super().activateWindow()
 
 
 class PanelVisibilityTests(unittest.TestCase):
@@ -178,12 +197,69 @@ class PanelVisibilityTests(unittest.TestCase):
         self.assertIn("隐藏", window._title_bar._close_btn.toolTip())
         window.deleteLater()
 
-    def test_titlebar_collapse_hides_panel(self) -> None:
+    def test_titlebar_exposes_windows_style_buttons(self) -> None:
+        window = MainWindow()
+        bar = window._title_bar
+        # Standard pin/min/max/close group replaces the old chevron.
+        self.assertFalse(bar._pin_btn.isHidden())
+        self.assertFalse(bar._minimize_btn.isHidden())
+        self.assertFalse(bar._maximize_btn.isHidden())
+        self.assertFalse(bar._close_btn.isHidden())
+        window.deleteLater()
+
+    def test_titlebar_pin_toggles_always_on_top_and_emits(self) -> None:
+        window = MainWindow()
+        bar = window._title_bar
+        states: list[bool] = []
+        window.always_on_top_changed.connect(states.append)
+        self.assertFalse(bar._pin_btn.isChecked())
+        bar._pin_btn.click()
+        self.assertTrue(window.always_on_top())
+        self.assertTrue(bar._pin_btn.isChecked())
+        bar._pin_btn.click()
+        self.assertFalse(window.always_on_top())
+        self.assertFalse(bar._pin_btn.isChecked())
+        self.assertEqual(states, [True, False])
+        window.deleteLater()
+
+    def test_set_always_on_top_syncs_pin_button(self) -> None:
+        window = MainWindow()
+        window.set_always_on_top(True)
+        self.assertTrue(window._title_bar._pin_btn.isChecked())
+        window.set_always_on_top(False)
+        self.assertFalse(window._title_bar._pin_btn.isChecked())
+        window.deleteLater()
+
+    def test_titlebar_minimize_and_maximize_buttons(self) -> None:
+        window = MainWindow()
+        bar = window._title_bar
+        window.showMinimized = mock.MagicMock()
+        window.showMaximized = mock.MagicMock()
+        window.showNormal = mock.MagicMock()
+        window.isMaximized = lambda: False
+        bar._minimize_btn.click()
+        window.showMinimized.assert_called_once()
+        bar._maximize_btn.click()
+        window.showMaximized.assert_called_once()
+        window.isMaximized = lambda: True
+        bar._maximize_btn.click()
+        window.showNormal.assert_called_once()
+        window.deleteLater()
+
+    def test_hotkey_restores_minimized_panel(self) -> None:
         window = MainWindow()
         window.show()
-        self.assertTrue(window.should_hide_on_hotkey())
-        window._title_bar._collapse_btn.click()
-        self.assertFalse(window._panel_visible)
+        window.showMinimized()
+        QApplication.processEvents()
+        self.assertTrue(
+            bool(window.windowState() & Qt.WindowState.WindowMinimized)
+        )
+        window._force_foreground_windows = mock.MagicMock()
+        window.show_for_quick_paste()
+        self.assertFalse(
+            bool(window.windowState() & Qt.WindowState.WindowMinimized)
+        )
+        self.assertTrue(window.isVisible())
         window.deleteLater()
 
     def test_capture_button_state_without_text_width_jump(self) -> None:
@@ -237,6 +313,23 @@ class PanelVisibilityTests(unittest.TestCase):
         window._auto_hide_suspend_count = 0
         window._allow_close = False
         return window
+
+    def _fake_win32(self, window: MainWindow):
+        """Patch ctypes.windll and record the SetWindowPos z-order targets."""
+        calls: list[int] = []
+        fake_user32 = mock.MagicMock()
+        fake_user32.SetWindowPos.side_effect = (
+            lambda hwnd, insert_after, *args: (calls.append(insert_after), 1)[1]
+        )
+        fake_user32.GetForegroundWindow.return_value = 0
+        fake_user32.GetWindowThreadProcessId.return_value = 0
+        fake_kernel32 = mock.MagicMock()
+        fake_kernel32.GetCurrentThreadId.return_value = 1
+        fake = mock.MagicMock()
+        fake.user32 = fake_user32
+        fake.kernel32 = fake_kernel32
+        window.winId = lambda: 123
+        return calls, mock.patch("ctypes.windll", fake)
 
     def test_watch_hides_when_other_app_foreground(self) -> None:
         window = self._armed_window()
@@ -325,7 +418,7 @@ class PanelVisibilityTests(unittest.TestCase):
         window.deleteLater()
 
     def test_pinned_mode_keeps_panel_when_foreground_lost(self) -> None:
-        """Pinned mode must not auto-hide; only Esc / paste / hotkey closes."""
+        """Pinned mode must not auto-hide; only Esc / paste / titlebar closes."""
         window = self._armed_window()
         window._panel_had_focus = True
         window._foreground_window_owner_is_self = lambda: False
@@ -336,13 +429,51 @@ class PanelVisibilityTests(unittest.TestCase):
         self.assertTrue(window._panel_visible)
         window.deleteLater()
 
-    def test_pinned_mode_hotkey_always_closes(self) -> None:
+    def test_pinned_mode_hotkey_keeps_panel(self) -> None:
+        """Pinned means "stay on the desktop": the hotkey re-asserts it
+        instead of hiding it invisibly."""
         window = self._armed_window()
         window._always_on_top = True
-        window.isActiveWindow = lambda: False
-        self.assertTrue(window.should_toggle_hide_on_hotkey())
-        window._always_on_top = False
+        window.isActiveWindow = lambda: True
         self.assertFalse(window.should_toggle_hide_on_hotkey())
+        window._always_on_top = False
+        self.assertTrue(window.should_toggle_hide_on_hotkey())
+        window.deleteLater()
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 z-order only")
+    def test_pinned_force_foreground_keeps_topmost(self) -> None:
+        """The topmost -> notopmost trick must not strip the pin."""
+        window = MainWindow()
+        window._panel_visible = True
+        window._always_on_top = True
+        calls, patcher = self._fake_win32(window)
+        with patcher:
+            window._force_foreground_windows()
+        self.assertEqual(calls, [-1])  # HWND_TOPMOST only
+        self.assertTrue(window._topmost_applied)
+        window.deleteLater()
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 z-order only")
+    def test_unpinned_force_foreground_restores_notopmost(self) -> None:
+        window = MainWindow()
+        window._panel_visible = True
+        window._always_on_top = False
+        calls, patcher = self._fake_win32(window)
+        with patcher:
+            window._force_foreground_windows()
+        self.assertEqual(calls, [-1, -2])  # topmost, then back to normal
+        window.deleteLater()
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 z-order only")
+    def test_apply_topmost_force_bypasses_bookkeeping(self) -> None:
+        window = MainWindow()
+        window._topmost_applied = True
+        calls, patcher = self._fake_win32(window)
+        with patcher:
+            window._apply_window_topmost(True)
+            self.assertEqual(calls, [])
+            window._apply_window_topmost(True, force=True)
+        self.assertEqual(calls, [-1])
         window.deleteLater()
 
     def test_guard_window_is_short(self) -> None:
@@ -388,6 +519,43 @@ class PanelVisibilityTests(unittest.TestCase):
         window._hide_panel("deactivate")
         self.assertFalse(window.isVisible())
         self.assertEqual(window.windowOpacity(), 1.0)
+        window.deleteLater()
+
+    def test_hotkey_raises_open_settings_dialog_instead_of_panel(self) -> None:
+        """The modal dialog disables the panel, so the hotkey must bring the
+        dialog forward; raising the panel would silently fail."""
+        window = self._armed_window()
+        window.isActiveWindow = lambda: False
+        window._panel_visible = True
+        window._force_foreground_windows = mock.MagicMock()
+        dialog = _SpySettingsDialog(window)
+        dialog.setModal(True)
+        dialog.show()
+        window._active_settings_dialog = dialog
+
+        window.show_for_quick_paste()
+
+        self.assertEqual(dialog.raise_calls, 1)
+        self.assertEqual(dialog.activate_calls, 1)
+        window._force_foreground_windows.assert_called_once_with(target=dialog)
+        # The panel state is untouched: it stays visible but is not re-shown.
+        self.assertTrue(window._panel_visible)
+        self.assertTrue(window.isVisible())
+        window._always_on_top = True
+        self.assertFalse(window.should_toggle_hide_on_hotkey())
+        dialog.close()
+        window.deleteLater()
+
+    def test_hotkey_shows_panel_when_no_settings_dialog_is_open(self) -> None:
+        window = MainWindow()
+        window.show()
+        window._force_foreground_windows = mock.MagicMock()
+        window._active_settings_dialog = None
+
+        window.show_for_quick_paste()
+
+        self.assertTrue(window._panel_visible)
+        self.assertTrue(window.isVisible())
         window.deleteLater()
 
 

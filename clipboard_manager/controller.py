@@ -308,6 +308,7 @@ class AppController:
         self._clipboard_service.parsed_captured.connect(self._on_clipboard_parsed_captured)
         self._hotkey_service.hotkey_pressed.connect(self._on_hotkey_pressed)
         self._window.window_shown.connect(self._on_window_shown)
+        self._window.always_on_top_changed.connect(self._on_always_on_top_changed)
         self._window.capture_enabled_changed.connect(self._on_capture_enabled_changed)
         self._window.tray_theme_change_requested.connect(
             self._on_tray_theme_change_requested
@@ -563,6 +564,13 @@ class AppController:
 
     def _on_capture_enabled_changed(self, enabled: bool) -> None:
         self._apply_capture_enabled(enabled, notify=True)
+
+    def _on_always_on_top_changed(self, enabled: bool) -> None:
+        """Persist the pin button state so it survives a restart."""
+        self._always_on_top = bool(enabled)
+        self._repository.set_setting(
+            "always_on_top", "1" if self._always_on_top else "0"
+        )
 
     def _on_capture_hotkey_pressed(self) -> None:
         self._apply_capture_enabled(not self._capture_enabled, notify=True)
